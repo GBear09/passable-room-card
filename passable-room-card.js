@@ -8,7 +8,7 @@
  * Compact (with Expanded-in-Popup) or inline Expanded views.
  */
 
-const CARD_VERSION = "1.5.0";
+const CARD_VERSION = "1.5.1";
 
 console.info(
   `%c PASSABLE-ROOM-CARD %c v${CARD_VERSION} IS LOADED `,
@@ -513,11 +513,56 @@ class PassableRoomCard extends LitElement {
     );
   }
 
-  _friendlyName(entityId, stateObj) {
-    if (stateObj?.attributes?.friendly_name) {
-      return stateObj.attributes.friendly_name;
+  _stripRoomName(name, roomNames) {
+    if (!name || typeof name !== "string") return name;
+    const candidates = Array.from(
+      new Set(
+        (Array.isArray(roomNames) ? roomNames : this._currentRoomNames || [])
+          .map((n) => (typeof n === "string" ? n.trim() : ""))
+          .filter(Boolean)
+      )
+    ).sort((a, b) => b.length - a.length);
+
+    if (!candidates.length) return name;
+
+    let result = name.trim();
+    for (const rn of candidates) {
+      const parts = rn
+        .split(/[\s_-]+/)
+        .filter(Boolean)
+        .map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+      if (!parts.length) continue;
+      const pat = parts.join("[\\s_-]+");
+
+      // Remove parenthetical or bracketed room name anywhere
+      const parenRe = new RegExp(`\\s*[\\(\\[]\\s*${pat}\\s*[\\)\\]]\\s*`, "gi");
+      const withoutParen = result.replace(parenRe, " ").replace(/\s{2,}/g, " ").trim();
+      if (withoutParen) result = withoutParen;
+
+      // Remove leading room name prefix (with optional 's and separator/space)
+      const prefixRe = new RegExp(`^${pat}(?:['’]s)?(?:\\s*[-–—:·•/|]\\s*|\\s+)`, "i");
+      const withoutPrefix = result.replace(prefixRe, "").trim();
+      if (withoutPrefix) result = withoutPrefix;
+
+      // Remove trailing room name suffix (with separator/space)
+      const suffixRe = new RegExp(`(?:\\s*[-–—:·•/|]\\s*|\\s+)${pat}$`, "i");
+      const withoutSuffix = result.replace(suffixRe, "").trim();
+      if (withoutSuffix) result = withoutSuffix;
     }
-    return (entityId || "").split(".").pop().replace(/_/g, " ");
+
+    result = result
+      .replace(/\s{2,}/g, " ")
+      .replace(/^[-–—:·•/|]+\s*|\s*[-–—:·•/|]+$/g, "")
+      .trim();
+
+    return result || name;
+  }
+
+  _friendlyName(entityId, stateObj, { stripRoom = true } = {}) {
+    const raw = stateObj?.attributes?.friendly_name
+      ? stateObj.attributes.friendly_name
+      : (entityId || "").split(".").pop().replace(/_/g, " ");
+    return stripRoom ? this._stripRoomName(raw, this._currentRoomNames) : raw;
   }
 
   _guessRoomIcon(areaObj, name) {
@@ -536,7 +581,8 @@ class PassableRoomCard extends LitElement {
     const entitiesReg = hass?.entities || {};
     const mediaReg = entitiesReg[mediaEntityId];
     const mediaState = states[mediaEntityId];
-    const mediaName = this._friendlyName(mediaEntityId, mediaState);
+    const rawMediaName = this._friendlyName(mediaEntityId, mediaState, { stripRoom: false });
+    const strippedMediaName = this._friendlyName(mediaEntityId, mediaState);
     const deviceId = mediaReg?.device_id || null;
 
     const numbers = [];
@@ -554,12 +600,17 @@ class PassableRoomCard extends LitElement {
         });
 
     const cleanLabel = (eid, st) => {
-      let label = this._friendlyName(eid, st);
-      if (mediaName && label.toLowerCase().startsWith(mediaName.toLowerCase())) {
-        const stripped = label.slice(mediaName.length).replace(/^[\s\-:_]+/, "").trim();
-        if (stripped) label = stripped;
+      let label = this._friendlyName(eid, st, { stripRoom: false });
+      for (const prefix of [rawMediaName, strippedMediaName]) {
+        if (prefix && label.toLowerCase().startsWith(prefix.toLowerCase())) {
+          const stripped = label.slice(prefix.length).replace(/^[\s\-:_]+/, "").trim();
+          if (stripped) {
+            label = stripped;
+            break;
+          }
+        }
       }
-      return label;
+      return this._stripRoomName(label, this._currentRoomNames);
     };
 
     candidateIds.forEach((eid) => {
@@ -630,6 +681,9 @@ class PassableRoomCard extends LitElement {
     const areaId = c.area || "";
     const areaObj = hass?.areas?.[areaId] || null;
     const roomName = c.name || areaObj?.name || (areaId ? areaId.replace(/_/g, " ") : "Select an Area");
+    this._currentRoomNames = Array.from(
+      new Set([roomName, areaObj?.name].filter((n) => typeof n === "string" && n.trim()))
+    );
     const roomIcon = this._guessRoomIcon(areaObj, roomName);
 
     const excluded = new Set(Array.isArray(c.exclude_entities) ? c.exclude_entities : []);
@@ -661,6 +715,15 @@ class PassableRoomCard extends LitElement {
         seen.add(eid);
         areaEntityIds.push(eid);
       });
+
+    if (c.light_group && Array.isArray(states[c.light_group]?.attributes?.entity_id)) {
+      states[c.light_group].attributes.entity_id.forEach((mid) => {
+        if (mid && states[mid] && !seen.has(mid)) {
+          seen.add(mid);
+          areaEntityIds.push(mid);
+        }
+      });
+    }
 
     const activeIds = areaEntityIds.filter((eid) => !excluded.has(eid));
     const deviceCount = areaId
