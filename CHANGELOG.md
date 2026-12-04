@@ -2,6 +2,14 @@
 
 All notable changes to **Passable Room Card** will be documented in this file.
 
+## [1.7.1] - 2026-12-04
+
+### Fixed
+- **Embedded Media Player Layout & Sizing**:
+  - Widened `.popup-content` `max-width` from `620px` to `780px` and raised the 2-column `.expanded-grid.cols-2` breakpoint to `680px` container / `720px` viewport so `<passable-media-player-card>` has ample horizontal room without right-edge cropping.
+  - Changed `.expanded-grid` to `align-items: start` to eliminate empty vertical stretching below the media player.
+  - Rendered single-player `.embedded-media-tile.bare` flush (no redundant inner padding/border) so `<passable-media-player-card>` uses the full column width cleanly.
+
 ## [1.7.0] - 2026-12-04
 
 ### Added

@@ -1,6 +1,6 @@
 /**
  * Passable Room Card
- * Version: 1.7.0
+ * Version: 1.7.1
  * GitHub: https://github.com/GBear09/passable-room-card
  *
  * Dynamic Home Assistant Room Overview & Control Custom Card.
@@ -8,7 +8,7 @@
  * Compact (with Expanded-in-Popup) or inline Expanded views.
  */
 
-const CARD_VERSION = "1.7.0";
+const CARD_VERSION = "1.7.1";
 
 console.info(
   `%c PASSABLE-ROOM-CARD %c v${CARD_VERSION} IS LOADED `,
@@ -1841,8 +1841,9 @@ class PassableRoomCard extends LitElement {
           : nothingTemplate;
 
     if (this._canEmbedMedia()) {
+      const hasSwitcher = room.allMedia.length > 1;
       return html`
-        <div class="m3-tile embedded-media-tile">
+        <div class="m3-tile embedded-media-tile ${hasSwitcher ? "" : "bare"}">
           ${renderSwitcher()}
           <div class="embedded-card-host embedded-media-host"></div>
         </div>
@@ -3403,11 +3404,11 @@ class PassableRoomCard extends LitElement {
       .env-label { font-size: 12px; color: var(--m3-on-surface-variant); font-weight: 600; }
       .env-val { font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; }
 
-      .expanded-grid { display: grid; gap: 12px; align-items: stretch; min-width: 0; width: 100%; max-width: 100%; }
+      .expanded-grid { display: grid; gap: 12px; align-items: start; min-width: 0; width: 100%; max-width: 100%; }
       .expanded-grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .expanded-grid.cols-1 { grid-template-columns: minmax(0, 1fr); }
-      @container (max-width: 560px) { .expanded-grid.cols-2 { grid-template-columns: minmax(0, 1fr); } }
-      @media (max-width: 600px) { .expanded-grid.cols-2 { grid-template-columns: minmax(0, 1fr); } }
+      @container (max-width: 680px) { .expanded-grid.cols-2 { grid-template-columns: minmax(0, 1fr); } }
+      @media (max-width: 720px) { .expanded-grid.cols-2 { grid-template-columns: minmax(0, 1fr); } }
 
       .embedded-card-host {
         width: 100%;
@@ -3418,10 +3419,19 @@ class PassableRoomCard extends LitElement {
         display: flex;
         flex-direction: column;
         gap: 10px;
-        padding: 10px;
+        padding: 8px;
         overflow: hidden;
       }
+      .embedded-media-tile.bare {
+        padding: 0;
+        background: transparent;
+        border: none;
+      }
       .embedded-media-host passable-media-player-card {
+        display: block;
+        width: 100%;
+        max-width: 100%;
+        box-sizing: border-box;
         --ha-card-box-shadow: none;
         --ha-card-border-width: 0;
       }
@@ -4034,7 +4044,7 @@ class PassableRoomCard extends LitElement {
         border: none;
         border-radius: var(--ha-dialog-border-radius, var(--m3-radius-card));
         width: 100%;
-        max-width: 620px;
+        max-width: 780px;
         max-height: 90vh;
         padding: 16px 18px 20px;
         display: flex;

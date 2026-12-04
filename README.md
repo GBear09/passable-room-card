@@ -1,7 +1,7 @@
 # Passable Room Card
 
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://github.com/hacs/default)
-[![version](https://img.shields.io/badge/version-v1.7.0-blue.svg)](https://github.com/GBear09/passable-room-card/releases)
+[![version](https://img.shields.io/badge/version-v1.7.1-blue.svg)](https://github.com/GBear09/passable-room-card/releases)
 [![license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 A dynamic, auto-discovering Room Overview & Control card for Home Assistant aligned with the Passable Material 3 Expressive design system (`passable-safety-card`, `passable-appliance-card`, `passable-hvac-card`, and `passable-status-summary-card`).
