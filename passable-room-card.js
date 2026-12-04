@@ -8,7 +8,7 @@
  * Compact (with Expanded-in-Popup) or inline Expanded views.
  */
 
-const CARD_VERSION = "1.4.0";
+const CARD_VERSION = "1.5.0";
 
 console.info(
   `%c PASSABLE-ROOM-CARD %c v${CARD_VERSION} IS LOADED `,
@@ -117,6 +117,8 @@ class PassableRoomCard extends LitElement {
       square_media_style: "split",
       square_rail_action: "toggle",
       show_entity_count: false,
+      show_discovery_tab: false,
+      filter_indicator_lights: true,
       show_header: true,
       default_light_mode: "group",
       exclude_entities: [],
@@ -128,6 +130,8 @@ class PassableRoomCard extends LitElement {
       : "split";
     this.config.square_rail_action = this.config.square_rail_action === "popup" ? "popup" : "toggle";
     this.config.show_entity_count = Boolean(this.config.show_entity_count);
+    this.config.show_discovery_tab = this.config.show_discovery_tab === true;
+    this.config.filter_indicator_lights = this.config.filter_indicator_lights !== false;
     this._lightMode = this.config.default_light_mode === "individual" ? "individual" : "group";
   }
 
@@ -485,6 +489,21 @@ class PassableRoomCard extends LitElement {
     }
   }
 
+  _isIndicatorLight(entityId, stateObj, reg, dev) {
+    if (reg?.entity_category === "config" || reg?.entity_category === "diagnostic") {
+      return true;
+    }
+    const label = `${entityId} ${stateObj?.attributes?.friendly_name || ""}`;
+    if (/\b(status[\s_-]*(light|led)|indicator|rgb[\s_-]*light|led[\s_-]*(ring|bar|indicator)|radar[\s_-]*sensor|presence[\s_-]*sensor|motion[\s_-]*sensor|eero|router|access[\s_-]*point|gateway|hub[\s_-]*light|backlight|keypad|button[\s_-]*led|screen[\s_-]*backlight)\b/i.test(label)) {
+      return true;
+    }
+    const devText = `${dev?.manufacturer || ""} ${dev?.model || ""} ${dev?.name_by_user || dev?.name || ""}`;
+    if (/\b(eero|ubiquiti|unifi|netgear|asus|tp-link\s*deco|apollo|screek|everything\s*presence|fp2|mmwave|radar)\b/i.test(devText)) {
+      return true;
+    }
+    return false;
+  }
+
   _isValidState(stateObj) {
     return Boolean(
       stateObj &&
@@ -682,6 +701,11 @@ class PassableRoomCard extends LitElement {
 
       if (domain === "light") {
         if (c.light_group && entityId === c.light_group) return;
+        const reg = entitiesReg[entityId];
+        const dev = reg?.device_id ? devicesReg[reg.device_id] : null;
+        if (c.filter_indicator_lights !== false && !pinnedSet.has(entityId) && this._isIndicatorLight(entityId, st, reg, dev)) {
+          return;
+        }
         const briRaw = st.attributes?.brightness;
         const brightness = st.state === "on"
           ? (briRaw != null ? Math.round((briRaw / 255) * 100) : 100)
@@ -1464,7 +1488,7 @@ class PassableRoomCard extends LitElement {
 
     return html`
       <div class="m3-tile ${media.playing ? "media-active" : ""} media-tile">
-        ${room.allMedia.length > 1
+        ${room.allMedia.length === 2
           ? html`
               <div class="m3-seg-tabs media-switcher-tabs" role="tablist" aria-label="Room Media Players">
                 ${room.allMedia.map(
@@ -1472,19 +1496,40 @@ class PassableRoomCard extends LitElement {
                     <button
                       type="button"
                       class="m3-seg-tab ${mp.id === media.id ? "active-tab" : ""}"
+                      title="${mp.name}"
                       @click=${() => {
                         this._selectedMediaId = mp.id;
                         this._speakerSettingsOpen = false;
                       }}
                     >
                       <ha-ripple></ha-ripple>
-                      <span>${mp.name}</span>
+                      <span class="media-tab-label">${mp.name}</span>
                     </button>
                   `
                 )}
               </div>
             `
-          : nothingTemplate}
+          : room.allMedia.length >= 3
+            ? html`
+                <div class="m3-select-wrap">
+                  <ha-icon icon="mdi:speaker-multiple" class="m3-select-icon"></ha-icon>
+                  <select
+                    class="media-source-select with-leading-icon"
+                    aria-label="Select Room Media Player"
+                    .value=${media.id}
+                    @change=${(e) => {
+                      this._selectedMediaId = e.target.value;
+                      this._speakerSettingsOpen = false;
+                    }}
+                  >
+                    ${room.allMedia.map(
+                      (mp) => html`<option value="${mp.id}" ?selected=${mp.id === media.id}>${mp.name} (${mp.state})</option>`
+                    )}
+                  </select>
+                  <ha-icon icon="mdi:chevron-down" class="m3-select-chevron"></ha-icon>
+                </div>
+              `
+            : nothingTemplate}
 
         <div class="media-top">
           <div class="media-info clickable" @click=${(e) => this._openMoreInfo(media.id, e)}>
@@ -1579,17 +1624,20 @@ class PassableRoomCard extends LitElement {
 
           ${media.sourceList.length > 0
             ? html`
-                <select
-                  class="media-source-select"
-                  aria-label="Select Source"
-                  .value=${media.currentSource}
-                  @change=${(e) => this._mediaAction(media, "select_source", { source: e.target.value }, e)}
-                >
-                  <option value="" disabled>Source</option>
-                  ${media.sourceList.map(
-                    (src) => html`<option value="${src}" ?selected=${src === media.currentSource}>${src}</option>`
-                  )}
-                </select>
+                <div class="m3-select-wrap">
+                  <select
+                    class="media-source-select"
+                    aria-label="Select Source"
+                    .value=${media.currentSource}
+                    @change=${(e) => this._mediaAction(media, "select_source", { source: e.target.value }, e)}
+                  >
+                    <option value="" disabled>Source</option>
+                    ${media.sourceList.map(
+                      (src) => html`<option value="${src}" ?selected=${src === media.currentSource}>${src}</option>`
+                    )}
+                  </select>
+                  <ha-icon icon="mdi:chevron-down" class="m3-select-chevron"></ha-icon>
+                </div>
               `
             : nothingTemplate}
         </div>
@@ -2047,15 +2095,19 @@ class PassableRoomCard extends LitElement {
                         </button>
                       `
                     : nothingTemplate}
-                  <button
-                    type="button"
-                    class="m3-circle-btn"
-                    title="Auto-Discovered Entities"
-                    @click=${(e) => this._openModal("discovery", e)}
-                  >
-                    <ha-ripple></ha-ripple>
-                    <ha-icon icon="mdi:tune-variant"></ha-icon>
-                  </button>
+                  ${this.config?.show_discovery_tab === true
+                    ? html`
+                        <button
+                          type="button"
+                          class="m3-circle-btn"
+                          title="Auto-Discovered Entities"
+                          @click=${(e) => this._openModal("discovery", e)}
+                        >
+                          <ha-ripple></ha-ripple>
+                          <ha-icon icon="mdi:tune-variant"></ha-icon>
+                        </button>
+                      `
+                    : nothingTemplate}
                 </div>
               </div>
             `
@@ -2142,30 +2194,34 @@ class PassableRoomCard extends LitElement {
               : nothingTemplate}
           </div>
 
-          <!-- Passable M3 Expressive Connected Tabs -->
-          <div class="popup-tabs" role="tablist">
-            <button
-              type="button"
-              class="popup-tab ${this._modalTab === "controls" ? "active-tab" : ""}"
-              @click=${() => { this._modalTab = "controls"; }}
-            >
-              <ha-ripple></ha-ripple>
-              <ha-icon icon="mdi:view-dashboard-outline"></ha-icon>
-              <span>Room Overview</span>
-            </button>
-            <button
-              type="button"
-              class="popup-tab ${this._modalTab === "discovery" ? "active-tab" : ""}"
-              @click=${() => { this._modalTab = "discovery"; }}
-            >
-              <ha-ripple></ha-ripple>
-              <ha-icon icon="mdi:radar"></ha-icon>
-              <span>Auto-Discovered (${room.allDiscoveredIds.length})</span>
-            </button>
-          </div>
+          ${this.config?.show_discovery_tab === true
+            ? html`
+                <!-- Passable M3 Expressive Connected Tabs -->
+                <div class="popup-tabs" role="tablist">
+                  <button
+                    type="button"
+                    class="popup-tab ${this._modalTab === "controls" ? "active-tab" : ""}"
+                    @click=${() => { this._modalTab = "controls"; }}
+                  >
+                    <ha-ripple></ha-ripple>
+                    <ha-icon icon="mdi:view-dashboard-outline"></ha-icon>
+                    <span>Room Overview</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="popup-tab ${this._modalTab === "discovery" ? "active-tab" : ""}"
+                    @click=${() => { this._modalTab = "discovery"; }}
+                  >
+                    <ha-ripple></ha-ripple>
+                    <ha-icon icon="mdi:radar"></ha-icon>
+                    <span>Auto-Discovered (${room.allDiscoveredIds.length})</span>
+                  </button>
+                </div>
+              `
+            : nothingTemplate}
 
           <div class="modal-scroll-area thin-scroll">
-            ${this._modalTab === "controls"
+            ${this.config?.show_discovery_tab !== true || this._modalTab === "controls"
               ? this._renderExpandedBody(room)
               : html`
                   <div class="discovery-list">
@@ -3013,22 +3069,25 @@ class PassableRoomCard extends LitElement {
 
       /* MEDIA TILE */
       .media-switcher-tabs {
-        display: flex;
-        flex-wrap: nowrap;
-        overflow-x: auto;
-        scrollbar-width: none;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
         width: 100%;
         min-width: 0;
         max-width: 100%;
         box-sizing: border-box;
         gap: 2px;
       }
-      .media-switcher-tabs::-webkit-scrollbar { display: none; }
       .media-switcher-tabs .m3-seg-tab {
-        flex: 0 0 auto;
-        white-space: nowrap;
+        min-width: 0;
         min-height: 34px;
-        padding: 6px 12px;
+        padding: 6px 10px;
+      }
+      .media-tab-label {
+        display: block;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
       }
       .media-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
       .media-info { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
@@ -3055,10 +3114,36 @@ class PassableRoomCard extends LitElement {
         min-height: 34px;
         box-sizing: border-box;
       }
+      .m3-select-wrap {
+        position: relative;
+        width: 100%;
+        display: flex;
+        align-items: center;
+      }
+      .m3-select-icon {
+        position: absolute;
+        left: 11px;
+        top: 50%;
+        transform: translateY(-50%);
+        --mdc-icon-size: 16px;
+        color: var(--m3-on-surface-variant);
+        pointer-events: none;
+      }
+      .m3-select-chevron {
+        position: absolute;
+        right: 10px;
+        top: 50%;
+        transform: translateY(-50%);
+        --mdc-icon-size: 18px;
+        color: var(--m3-on-surface-variant);
+        pointer-events: none;
+      }
       .media-source-select {
         width: 100%;
         min-height: 36px;
-        padding: 6px 12px;
+        padding: 6px 34px 6px 12px;
+        -webkit-appearance: none;
+        appearance: none;
         border-radius: var(--m3-radius-md);
         border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 55%, transparent);
         background: var(--m3-surface-high);
@@ -3068,6 +3153,9 @@ class PassableRoomCard extends LitElement {
         font-weight: 600;
         cursor: pointer;
         box-sizing: border-box;
+      }
+      .media-source-select.with-leading-icon {
+        padding-left: 34px;
       }
       .media-vol-row { margin-top: auto; }
       .flex-1 { flex: 1; }
@@ -3546,12 +3634,28 @@ class PassableRoomCardEditor extends LitElement {
                 @change=${this._valueChanged}
               ></ha-switch>
             </div>
+            <div class="toggle-row">
+              <span>Show Auto-Discovered Entities Tab</span>
+              <ha-switch
+                .checked=${c.show_discovery_tab === true}
+                .configValue=${"show_discovery_tab"}
+                @change=${this._valueChanged}
+              ></ha-switch>
+            </div>
           </div>
         </details>
 
         <details class="section-card">
           <summary class="section-header">Entity Overrides & Filtering</summary>
           <div class="section-content">
+            <div class="toggle-row">
+              <span>Auto-Filter Indicator & Sensor LEDs</span>
+              <ha-switch
+                .checked=${c.filter_indicator_lights !== false}
+                .configValue=${"filter_indicator_lights"}
+                @change=${this._valueChanged}
+              ></ha-switch>
+            </div>
             <ha-selector
               .hass=${this.hass}
               .selector=${{ entity: { domain: "sensor", device_class: "temperature" } }}
