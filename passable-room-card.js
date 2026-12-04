@@ -8,7 +8,7 @@
  * Compact (with Expanded-in-Popup) or inline Expanded views.
  */
 
-const CARD_VERSION = "1.2.0";
+const CARD_VERSION = "1.2.1";
 
 console.info(
   `%c PASSABLE-ROOM-CARD %c v${CARD_VERSION} IS LOADED `,
@@ -2013,13 +2013,16 @@ class PassableRoomCard extends LitElement {
 
       .card-content { padding: 14px; container-type: inline-size; }
       .card-content.no-header { padding: 12px; }
-      .expanded-body { display: flex; flex-direction: column; gap: 12px; }
+      .expanded-body { display: flex; flex-direction: column; gap: 12px; min-width: 0; width: 100%; max-width: 100%; box-sizing: border-box; }
 
       .m3-tile {
         background: var(--m3-surface);
         border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 50%, transparent);
         border-radius: var(--m3-radius-inner);
         padding: 12px 14px;
+        min-width: 0;
+        max-width: 100%;
+        box-sizing: border-box;
         transition: background var(--m3-effects-default), border-color var(--m3-effects-fast);
       }
       .m3-tile.lights-active {
@@ -2040,10 +2043,11 @@ class PassableRoomCard extends LitElement {
       .env-label { font-size: 12px; color: var(--m3-on-surface-variant); font-weight: 600; }
       .env-val { font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; }
 
-      .expanded-grid { display: grid; gap: 12px; align-items: stretch; }
+      .expanded-grid { display: grid; gap: 12px; align-items: stretch; min-width: 0; width: 100%; max-width: 100%; }
       .expanded-grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .expanded-grid.cols-1 { grid-template-columns: 1fr; }
-      @container (max-width: 560px) { .expanded-grid.cols-2 { grid-template-columns: 1fr; } }
+      .expanded-grid.cols-1 { grid-template-columns: minmax(0, 1fr); }
+      @container (max-width: 560px) { .expanded-grid.cols-2 { grid-template-columns: minmax(0, 1fr); } }
+      @media (max-width: 600px) { .expanded-grid.cols-2 { grid-template-columns: minmax(0, 1fr); } }
 
       .lights-tile, .media-tile, .locks-tile { display: flex; flex-direction: column; gap: 12px; height: 100%; box-sizing: border-box; }
       .tile-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
@@ -2186,6 +2190,9 @@ class PassableRoomCard extends LitElement {
         overflow-x: auto;
         scrollbar-width: none;
         width: 100%;
+        min-width: 0;
+        max-width: 100%;
+        box-sizing: border-box;
         gap: 2px;
       }
       .media-switcher-tabs::-webkit-scrollbar { display: none; }
@@ -2337,6 +2344,7 @@ class PassableRoomCard extends LitElement {
         gap: 10px;
         box-shadow: var(--md-sys-elevation-level3, 0 16px 40px rgba(0, 0, 0, 0.35));
         box-sizing: border-box;
+        overflow-x: hidden;
         overscroll-behavior: contain;
         animation: ha-popup-dialog-in var(--m3-spatial-default) forwards;
       }
@@ -2486,6 +2494,7 @@ class PassableRoomCard extends LitElement {
 
       .modal-scroll-area {
         overflow-y: auto;
+        overflow-x: hidden;
         overscroll-behavior: contain;
         -webkit-overflow-scrolling: touch;
         touch-action: pan-y;
@@ -2493,6 +2502,10 @@ class PassableRoomCard extends LitElement {
         display: flex;
         flex-direction: column;
         gap: 10px;
+        min-width: 0;
+        width: 100%;
+        max-width: 100%;
+        box-sizing: border-box;
         padding-right: 3px;
         container-type: inline-size;
       }
