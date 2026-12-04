@@ -2,14 +2,15 @@
 
 All notable changes to **Passable Room Card** will be documented in this file.
 
-## [1.6.0] - 2026-12-04
+## [1.6.1] - 2026-12-04
 
-### Changed
-- **`passable-multi-media-player` Visual & Functional Parity**:
+### Fixed & Changed
+- **Restored Full `v1.5.1` Feature Set**: Preserved the `square` layout (`_renderSquare`, `square_media_style`, side quick-actions), swipe-to-dismiss & background scroll lock, smart indicator light filtering (`filter_indicator_lights`), room-name label stripping, `light_group` member inclusion, optional `show_discovery_tab`, and all Visual UI Editor options.
+- **`passable-multi-media-player` Expanded Media Controls**:
   - Added dynamic album-art palette extraction (`--mp-bg`, `--mp-accent`, `--mp-track-bg`) via offscreen canvas sampling.
   - Redesigned the expanded media player with centered square album art (or speaker/TV placeholder), centered title & album/artist flanked by Heart and `mdi:broadcast` Radio Mix buttons, live ticking seekable elapsed progress bar (animated wavy SVG when playing, straight when paused), 5-button transport row with 60px circular hero Play/Pause button, `-`/`+` volume track with Power toggle, and bottom utility bar.
-- **`passable-lighting-card` Individual Light Rows**:
-  - Upgraded individual light controls to `.light-item-row` rounded amber-tinted cards with circular `.bulb-toggle-btn`, bold light name + room label, and M3 Expressive amber `.slider-track` + `%` readout.
+- **`passable-lighting-card` Expanded Individual Light Rows**:
+  - Upgraded individual light controls in the expanded view to `.light-item-row` rounded amber-tinted cards with circular `.bulb-toggle-btn`, bold light name + room label, and M3 Expressive amber `.slider-track` + `%` readout.
 
 ## [1.1.0] - 2026-12-03
 
