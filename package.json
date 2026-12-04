@@ -1,0 +1,26 @@
+{
+  "name": "passable-room-card",
+  "version": "1.0.0",
+  "description": "Dynamic Home Assistant Lovelace room overview card with HA Area auto-discovery, Material 3 Expressive styling, group/individual light dimming, rich media, and smart lock controls.",
+  "main": "passable-room-card.js",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/GBear09/passable-room-card.git"
+  },
+  "keywords": [
+    "home-assistant",
+    "lovelace",
+    "custom-card",
+    "hacs",
+    "room-card",
+    "area-card",
+    "material-3",
+    "dashboard"
+  ],
+  "author": "GBear09",
+  "license": "MIT",
+  "bugs": {
+    "url": "https://github.com/GBear09/passable-room-card/issues"
+  },
+  "homepage": "https://github.com/GBear09/passable-room-card#readme"
+}
