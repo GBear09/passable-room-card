@@ -1,6 +1,6 @@
 /**
  * Passable Room Card
- * Version: 1.1.0
+ * Version: 1.2.0
  * GitHub: https://github.com/GBear09/passable-room-card
  *
  * Dynamic Home Assistant Room Overview & Control Custom Card.
@@ -8,7 +8,7 @@
  * Compact (with Expanded-in-Popup) or inline Expanded views.
  */
 
-const CARD_VERSION = "1.5.1";
+const CARD_VERSION = "1.2.0";
 
 console.info(
   `%c PASSABLE-ROOM-CARD %c v${CARD_VERSION} IS LOADED `,
@@ -61,6 +61,35 @@ const KNOWN_SPEAKER_SETTING_SUFFIXES = new Set([
   "eq_preset", "audio_mode", "listening_mode",
 ]);
 
+function rgbToHsl(r, g, b) {
+  r /= 255; g /= 255; b /= 255;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b);
+  let h = 0, s = 0;
+  const l = (max + min) / 2;
+  if (max !== min) {
+    const d = max - min;
+    s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    switch (max) {
+      case r: h = (g - b) / d + (g < b ? 6 : 0); break;
+      case g: h = (b - r) / d + 2; break;
+      default: h = (r - g) / d + 4; break;
+    }
+    h /= 6;
+  }
+  return [Math.round(h * 360), Math.round(s * 100), Math.round(l * 100)];
+}
+
+function formatDuration(sec) {
+  if (!Number.isFinite(sec) || sec < 0) return "00:00";
+  const total = Math.floor(sec);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const mm = String(m).padStart(2, "0");
+  const ss = String(s).padStart(2, "0");
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
 class PassableRoomCard extends LitElement {
   static get properties() {
     return {
@@ -73,6 +102,8 @@ class PassableRoomCard extends LitElement {
       _selectedMediaId: { state: true },
       _speakerSettingsOpen: { state: true },
       _draggingSliders: { state: true },
+      _artworkPalette: { state: true },
+      _nowTick: { state: true },
       _toastMessage: { state: true },
       _toastVisible: { state: true },
     };
@@ -83,24 +114,18 @@ class PassableRoomCard extends LitElement {
     this._modalOpen = false;
     this._modalClosing = false;
     this._closeModalTimer = null;
-    this._swipeResetTimer = null;
-    this._scrollLockedElements = null;
-    this._scrollGuardOverlay = null;
-    this._modalOpenedAt = 0;
     this._modalTab = "controls";
     this._lightMode = "group";
     this._selectedMediaId = null;
     this._speakerSettingsOpen = false;
     this._draggingSliders = {};
+    this._artworkPalette = null;
+    this._lastArtUrl = null;
+    this._nowTick = 0;
+    this._tickInterval = null;
     this._toastMessage = "";
     this._toastVisible = false;
     this._toastTimer = null;
-    this._onOverlayWheel = this._onOverlayWheel.bind(this);
-    this._onOverlayTouchStart = this._onOverlayTouchStart.bind(this);
-    this._onOverlayTouchMove = this._onOverlayTouchMove.bind(this);
-    this._handlePopupTouchStart = this._handlePopupTouchStart.bind(this);
-    this._handlePopupTouchMove = this._handlePopupTouchMove.bind(this);
-    this._handlePopupTouchEnd = this._handlePopupTouchEnd.bind(this);
     this._onKeyDown = (ev) => {
       if (ev.key === "Escape" && this._modalOpen) {
         this._closeModal();
@@ -114,39 +139,24 @@ class PassableRoomCard extends LitElement {
     }
     this.config = {
       layout: "compact",
-      square_media_style: "split",
-      square_rail_action: "toggle",
-      show_entity_count: false,
-      show_discovery_tab: false,
-      filter_indicator_lights: true,
       show_header: true,
       default_light_mode: "group",
       exclude_entities: [],
       pinned_entities: [],
       ...config,
     };
-    this.config.square_media_style = ["split", "dock", "wash"].includes(this.config.square_media_style)
-      ? this.config.square_media_style
-      : "split";
-    this.config.square_rail_action = this.config.square_rail_action === "popup" ? "popup" : "toggle";
-    this.config.show_entity_count = Boolean(this.config.show_entity_count);
-    this.config.show_discovery_tab = this.config.show_discovery_tab === true;
-    this.config.filter_indicator_lights = this.config.filter_indicator_lights !== false;
     this._lightMode = this.config.default_light_mode === "individual" ? "individual" : "group";
   }
 
   getCardSize() {
-    if (this.config?.layout === "expanded") return 5;
-    if (this.config?.layout === "square") return 3;
-    return 3;
+    return this.config?.layout === "expanded" ? 5 : 3;
   }
 
   getGridOptions() {
     const isExpanded = this.config?.layout === "expanded";
-    const isSquare = this.config?.layout === "square";
     return {
       columns: isExpanded ? 12 : 6,
-      min_columns: isExpanded ? 6 : (isSquare ? 3 : 4),
+      min_columns: isExpanded ? 6 : 4,
       rows: "auto",
       min_rows: isExpanded ? 3 : 2,
     };
@@ -170,22 +180,109 @@ class PassableRoomCard extends LitElement {
     window.addEventListener("keydown", this._onKeyDown);
   }
 
-  updated() {
-    if (this._modalOpen) {
-      this._attachOverlayScrollGuard();
-    } else {
-      this._detachOverlayScrollGuard();
-    }
-  }
-
   disconnectedCallback() {
     super.disconnectedCallback();
     window.removeEventListener("keydown", this._onKeyDown);
     if (this._toastTimer) clearTimeout(this._toastTimer);
     if (this._closeModalTimer) clearTimeout(this._closeModalTimer);
-    if (this._swipeResetTimer) clearTimeout(this._swipeResetTimer);
-    this._detachOverlayScrollGuard();
-    this._unlockBackgroundScroll();
+    this._stopTicker();
+  }
+
+  _startTicker() {
+    if (this._tickInterval) return;
+    this._tickInterval = setInterval(() => {
+      this._nowTick = Date.now();
+    }, 1000);
+  }
+
+  _stopTicker() {
+    if (this._tickInterval) {
+      clearInterval(this._tickInterval);
+      this._tickInterval = null;
+    }
+  }
+
+  _extractArtworkColors(url) {
+    if (!url) {
+      this._lastArtUrl = null;
+      this._artworkPalette = null;
+      return;
+    }
+    if (url === this._lastArtUrl) return;
+    this._lastArtUrl = url;
+
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      try {
+        const canvas = document.createElement("canvas");
+        canvas.width = 24;
+        canvas.height = 24;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return;
+        ctx.drawImage(img, 0, 0, 24, 24);
+        const data = ctx.getImageData(0, 0, 24, 24).data;
+
+        const buckets = new Map();
+        for (let i = 0; i < data.length; i += 4) {
+          const a = data[i + 3];
+          if (a < 180) continue;
+          const [h, s, l] = rgbToHsl(data[i], data[i + 1], data[i + 2]);
+          if (l < 12 || l > 92) continue;
+          const bucketKey = Math.floor(h / 15) * 15;
+          const cur = buckets.get(bucketKey) || { score: 0, hSum: 0, sSum: 0, count: 0 };
+          const weight = 1 + (s / 40);
+          cur.score += weight;
+          cur.hSum += h;
+          cur.sSum += s;
+          cur.count += 1;
+          buckets.set(bucketKey, cur);
+        }
+
+        if (buckets.size === 0) {
+          this._artworkPalette = null;
+          return;
+        }
+
+        let best = null;
+        buckets.forEach((b) => {
+          if (!best || b.score > best.score) best = b;
+        });
+
+        const avgH = Math.round(best.hSum / best.count);
+        const avgS = Math.round(best.sSum / best.count);
+        const isDark = this.hass?.themes?.darkMode !== false;
+
+        if (isDark) {
+          const bgS = Math.max(14, Math.min(32, avgS));
+          const accS = Math.max(35, Math.min(68, avgS));
+          this._artworkPalette = {
+            url,
+            bg: `hsl(${avgH}, ${bgS}%, 11%)`,
+            accent: `hsl(${avgH}, ${accS}%, 76%)`,
+            trackBg: `hsl(${avgH}, ${Math.max(16, Math.min(32, avgS))}%, 24%)`,
+            onBg: `hsl(${avgH}, 20%, 92%)`,
+          };
+        } else {
+          const bgS = Math.max(18, Math.min(35, avgS));
+          const accS = Math.max(45, Math.min(68, avgS));
+          this._artworkPalette = {
+            url,
+            bg: `hsl(${avgH}, ${bgS}%, 94%)`,
+            accent: `hsl(${avgH}, ${accS}%, 36%)`,
+            trackBg: `hsl(${avgH}, ${bgS}%, 82%)`,
+            onBg: `hsl(${avgH}, 25%, 14%)`,
+          };
+        }
+      } catch (_e) {
+        // CORS or canvas failure falls back cleanly to standard M3 surface
+        this._artworkPalette = null;
+      }
+    };
+    img.onerror = () => {
+      this._artworkPalette = null;
+    };
+    img.src = url;
   }
 
   _showToast(msg) {
@@ -217,291 +314,22 @@ class PassableRoomCard extends LitElement {
     this._closeModal();
   }
 
-  _fireHaptic(type = "light") {
-    this.dispatchEvent(new CustomEvent("haptic", { detail: type, bubbles: true, composed: true }));
-  }
-
   _openModal(tab = "controls", ev) {
     if (ev) ev.stopPropagation();
-    this._fireHaptic("light");
     if (this._closeModalTimer) clearTimeout(this._closeModalTimer);
-    if (this._swipeResetTimer) clearTimeout(this._swipeResetTimer);
-    this._modalOpenedAt = Date.now();
     this._modalClosing = false;
     this._modalTab = tab;
     this._modalOpen = true;
-    this._lockBackgroundScroll();
   }
 
   _closeModal(ev) {
     if (ev) ev.stopPropagation();
     if (!this._modalOpen || this._modalClosing) return;
-    this._fireHaptic("light");
-    if (this._swipeResetTimer) clearTimeout(this._swipeResetTimer);
     this._modalClosing = true;
-    const overlay = this.shadowRoot?.querySelector(".popup-overlay");
-    const content = this.shadowRoot?.querySelector(".popup-content");
-    if (overlay) overlay.classList.add("closing");
-    if (content) content.classList.add("closing");
-    if (this._closeModalTimer) clearTimeout(this._closeModalTimer);
     this._closeModalTimer = setTimeout(() => {
       this._modalOpen = false;
       this._modalClosing = false;
-      this._detachOverlayScrollGuard();
-      this._unlockBackgroundScroll();
-    }, 180);
-  }
-
-  _lockBackgroundScroll() {
-    if (this._scrollLockedElements) return;
-    const lockMap = (window.__passableScrollLocks =
-      window.__passableScrollLocks || new Map());
-    const targets = new Set();
-    if (document.documentElement) targets.add(document.documentElement);
-    if (document.body) targets.add(document.body);
-    if (document.scrollingElement) targets.add(document.scrollingElement);
-
-    let node = this.parentNode;
-    while (node) {
-      if (node.nodeType === 1) {
-        const oy = window.getComputedStyle(node).overflowY;
-        if (oy === "auto" || oy === "scroll" || oy === "overlay" || node.id === "view") {
-          targets.add(node);
-        }
-      }
-      node = node.parentNode || node.host || null;
-    }
-
-    const locked = [];
-    targets.forEach((el) => {
-      let entry = lockMap.get(el);
-      if (!entry) {
-        entry = {
-          count: 0,
-          overflow: el.style.overflow,
-          overflowY: el.style.overflowY,
-          overscrollBehavior: el.style.overscrollBehavior,
-        };
-        lockMap.set(el, entry);
-      }
-      if (entry.count === 0) {
-        el.style.overflowY = "hidden";
-        el.style.overscrollBehavior = "none";
-      }
-      entry.count += 1;
-      locked.push(el);
-    });
-    this._scrollLockedElements = locked;
-  }
-
-  _unlockBackgroundScroll() {
-    if (!this._scrollLockedElements) return;
-    const lockMap = window.__passableScrollLocks;
-    this._scrollLockedElements.forEach((el) => {
-      const entry = lockMap && lockMap.get(el);
-      if (!entry) return;
-      entry.count -= 1;
-      if (entry.count <= 0) {
-        el.style.overflow = entry.overflow;
-        el.style.overflowY = entry.overflowY;
-        el.style.overscrollBehavior = entry.overscrollBehavior;
-        lockMap.delete(el);
-      }
-    });
-    this._scrollLockedElements = null;
-  }
-
-  _attachOverlayScrollGuard() {
-    const overlay = this.shadowRoot?.querySelector(".popup-overlay");
-    if (overlay === this._scrollGuardOverlay) return;
-    this._detachOverlayScrollGuard();
-    if (!overlay) return;
-    overlay.addEventListener("wheel", this._onOverlayWheel, { passive: false });
-    overlay.addEventListener("touchstart", this._onOverlayTouchStart, { passive: true });
-    overlay.addEventListener("touchmove", this._onOverlayTouchMove, { passive: false });
-    this._scrollGuardOverlay = overlay;
-  }
-
-  _detachOverlayScrollGuard() {
-    if (!this._scrollGuardOverlay) return;
-    this._scrollGuardOverlay.removeEventListener("wheel", this._onOverlayWheel);
-    this._scrollGuardOverlay.removeEventListener("touchstart", this._onOverlayTouchStart);
-    this._scrollGuardOverlay.removeEventListener("touchmove", this._onOverlayTouchMove);
-    this._scrollGuardOverlay = null;
-  }
-
-  _findModalScrollContainer(ev, overlay) {
-    const path = typeof ev.composedPath === "function" ? ev.composedPath() : [];
-    const contentEl = overlay ? overlay.querySelector(".popup-content") : null;
-    if (!contentEl || !path.includes(contentEl)) return null;
-    for (const el of path) {
-      if (el === overlay) break;
-      if (!el || el.nodeType !== 1 || !contentEl.contains(el)) continue;
-      const oy = window.getComputedStyle(el).overflowY;
-      if ((oy === "auto" || oy === "scroll" || oy === "overlay") && el.scrollHeight > el.clientHeight + 1) {
-        return el;
-      }
-    }
-    return null;
-  }
-
-  _onOverlayWheel(ev) {
-    const scroller = this._findModalScrollContainer(ev, this._scrollGuardOverlay);
-    if (!scroller) {
-      if (ev.cancelable) ev.preventDefault();
-      return;
-    }
-    const atTop = scroller.scrollTop <= 0;
-    const atBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
-    if ((ev.deltaY < 0 && atTop) || (ev.deltaY > 0 && atBottom)) {
-      if (ev.cancelable) ev.preventDefault();
-    }
-  }
-
-  _onOverlayTouchStart(ev) {
-    if (ev.touches && ev.touches.length === 1) {
-      this._guardTouchY = ev.touches[0].clientY;
-      this._guardTouchX = ev.touches[0].clientX;
-    }
-  }
-
-  _onOverlayTouchMove(ev) {
-    if (!ev.touches || ev.touches.length !== 1) return;
-    const path = typeof ev.composedPath === "function" ? ev.composedPath() : [];
-    if (path.some((el) => el?.tagName === "INPUT" && el.type === "range")) return;
-    const curY = ev.touches[0].clientY;
-    const curX = ev.touches[0].clientX;
-    const dy = curY - this._guardTouchY;
-    const dx = curX - this._guardTouchX;
-    this._guardTouchY = curY;
-    this._guardTouchX = curX;
-    if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 4) return;
-    const scroller = this._findModalScrollContainer(ev, this._scrollGuardOverlay);
-    if (!scroller) {
-      if (ev.cancelable) ev.preventDefault();
-      return;
-    }
-    const atTop = scroller.scrollTop <= 0;
-    const atBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
-    if ((dy > 0 && atTop) || (dy < 0 && atBottom)) {
-      if (ev.cancelable) ev.preventDefault();
-    }
-  }
-
-  _handlePopupTouchStart(e) {
-    if (!e.touches || e.touches.length !== 1) return;
-    const path = typeof e.composedPath === "function" ? e.composedPath() : [];
-    if (path.some((el) => el?.tagName === "INPUT" || el?.tagName === "SELECT")) return;
-    const popupContent = e.currentTarget;
-    const scrollArea = popupContent.querySelector(".modal-scroll-area");
-    if (scrollArea && e.target && scrollArea.contains(e.target) && scrollArea.scrollTop > 0) return;
-    clearTimeout(this._swipeResetTimer);
-    this._popupTouchStartY = e.touches[0].clientY;
-    this._popupTouchStartX = e.touches[0].clientX;
-    this._popupTouchCurrentY = this._popupTouchStartY;
-    this._popupTouchTarget = popupContent;
-    this._popupTouchDragging = false;
-    this._popupTouchLockedHorizontal = false;
-  }
-
-  _handlePopupTouchMove(e) {
-    if (this._popupTouchStartY === undefined || !this._popupTouchTarget || this._popupTouchLockedHorizontal) return;
-    if (!e.touches || e.touches.length !== 1) return;
-    const popupContent = this._popupTouchTarget;
-    const curY = e.touches[0].clientY;
-    const curX = e.touches[0].clientX;
-    const dy = curY - this._popupTouchStartY;
-    const dx = curX - (this._popupTouchStartX ?? curX);
-    if (!this._popupTouchDragging) {
-      if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 8) {
-        this._popupTouchLockedHorizontal = true;
-        return;
-      }
-      if (dy > 6) {
-        this._popupTouchDragging = true;
-        popupContent.style.animation = "none";
-        popupContent.style.transition = "none";
-      } else {
-        return;
-      }
-    }
-    if (dy > 0) {
-      if (e.cancelable) e.preventDefault();
-      this._popupTouchCurrentY = curY;
-      popupContent.style.transform = `translateY(${dy}px)`;
-      const overlay = this.shadowRoot?.querySelector(".popup-overlay");
-      if (overlay) {
-        overlay.style.animation = "none";
-        overlay.style.opacity = String(Math.max(0.2, 1 - dy / 360));
-      }
-    }
-  }
-
-  _handlePopupTouchEnd() {
-    if (this._popupTouchStartY === undefined || !this._popupTouchTarget) return;
-    const popupContent = this._popupTouchTarget;
-    const overlay = this.shadowRoot?.querySelector(".popup-overlay");
-    const deltaY = this._popupTouchDragging && this._popupTouchCurrentY !== undefined
-      ? this._popupTouchCurrentY - this._popupTouchStartY
-      : 0;
-    const wasDragging = this._popupTouchDragging;
-    this._popupTouchStartY = undefined;
-    this._popupTouchStartX = undefined;
-    this._popupTouchCurrentY = undefined;
-    this._popupTouchTarget = null;
-    this._popupTouchDragging = false;
-    this._popupTouchLockedHorizontal = false;
-
-    if (deltaY > 80) {
-      this._fireHaptic("light");
-      popupContent.style.transition = "transform 180ms ease-in, opacity 180ms ease-in";
-      popupContent.style.transform = "translateY(100%)";
-      popupContent.style.opacity = "0";
-      if (overlay) {
-        overlay.style.transition = "opacity 180ms ease-in";
-        overlay.style.opacity = "0";
-      }
-      clearTimeout(this._closeModalTimer);
-      this._closeModalTimer = setTimeout(() => {
-        this._modalOpen = false;
-        this._modalClosing = false;
-        this._detachOverlayScrollGuard();
-        this._unlockBackgroundScroll();
-        this.requestUpdate();
-      }, 180);
-    } else if (wasDragging) {
-      popupContent.style.transition = "transform 250ms cubic-bezier(0.2, 0, 0, 1)";
-      popupContent.style.transform = "translateY(0px)";
-      if (overlay) {
-        overlay.style.transition = "opacity 250ms cubic-bezier(0.2, 0, 0, 1)";
-        overlay.style.opacity = "1";
-      }
-      this._swipeResetTimer = setTimeout(() => {
-        popupContent.style.transition = "";
-        popupContent.style.transform = "";
-        popupContent.style.animation = "";
-        if (overlay) {
-          overlay.style.transition = "";
-          overlay.style.opacity = "";
-          overlay.style.animation = "";
-        }
-      }, 250);
-    }
-  }
-
-  _isIndicatorLight(entityId, stateObj, reg, dev) {
-    if (reg?.entity_category === "config" || reg?.entity_category === "diagnostic") {
-      return true;
-    }
-    const label = `${entityId} ${stateObj?.attributes?.friendly_name || ""}`;
-    if (/\b(status[\s_-]*(light|led)|indicator|rgb[\s_-]*light|led[\s_-]*(ring|bar|indicator)|radar[\s_-]*sensor|presence[\s_-]*sensor|motion[\s_-]*sensor|eero|router|access[\s_-]*point|gateway|hub[\s_-]*light|backlight|keypad|button[\s_-]*led|screen[\s_-]*backlight)\b/i.test(label)) {
-      return true;
-    }
-    const devText = `${dev?.manufacturer || ""} ${dev?.model || ""} ${dev?.name_by_user || dev?.name || ""}`;
-    if (/\b(eero|ubiquiti|unifi|netgear|asus|tp-link\s*deco|apollo|screek|everything\s*presence|fp2|mmwave|radar)\b/i.test(devText)) {
-      return true;
-    }
-    return false;
+    }, 160);
   }
 
   _isValidState(stateObj) {
@@ -513,56 +341,11 @@ class PassableRoomCard extends LitElement {
     );
   }
 
-  _stripRoomName(name, roomNames) {
-    if (!name || typeof name !== "string") return name;
-    const candidates = Array.from(
-      new Set(
-        (Array.isArray(roomNames) ? roomNames : this._currentRoomNames || [])
-          .map((n) => (typeof n === "string" ? n.trim() : ""))
-          .filter(Boolean)
-      )
-    ).sort((a, b) => b.length - a.length);
-
-    if (!candidates.length) return name;
-
-    let result = name.trim();
-    for (const rn of candidates) {
-      const parts = rn
-        .split(/[\s_-]+/)
-        .filter(Boolean)
-        .map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-      if (!parts.length) continue;
-      const pat = parts.join("[\\s_-]+");
-
-      // Remove parenthetical or bracketed room name anywhere
-      const parenRe = new RegExp(`\\s*[\\(\\[]\\s*${pat}\\s*[\\)\\]]\\s*`, "gi");
-      const withoutParen = result.replace(parenRe, " ").replace(/\s{2,}/g, " ").trim();
-      if (withoutParen) result = withoutParen;
-
-      // Remove leading room name prefix (with optional 's and separator/space)
-      const prefixRe = new RegExp(`^${pat}(?:['’]s)?(?:\\s*[-–—:·•/|]\\s*|\\s+)`, "i");
-      const withoutPrefix = result.replace(prefixRe, "").trim();
-      if (withoutPrefix) result = withoutPrefix;
-
-      // Remove trailing room name suffix (with separator/space)
-      const suffixRe = new RegExp(`(?:\\s*[-–—:·•/|]\\s*|\\s+)${pat}$`, "i");
-      const withoutSuffix = result.replace(suffixRe, "").trim();
-      if (withoutSuffix) result = withoutSuffix;
+  _friendlyName(entityId, stateObj) {
+    if (stateObj?.attributes?.friendly_name) {
+      return stateObj.attributes.friendly_name;
     }
-
-    result = result
-      .replace(/\s{2,}/g, " ")
-      .replace(/^[-–—:·•/|]+\s*|\s*[-–—:·•/|]+$/g, "")
-      .trim();
-
-    return result || name;
-  }
-
-  _friendlyName(entityId, stateObj, { stripRoom = true } = {}) {
-    const raw = stateObj?.attributes?.friendly_name
-      ? stateObj.attributes.friendly_name
-      : (entityId || "").split(".").pop().replace(/_/g, " ");
-    return stripRoom ? this._stripRoomName(raw, this._currentRoomNames) : raw;
+    return (entityId || "").split(".").pop().replace(/_/g, " ");
   }
 
   _guessRoomIcon(areaObj, name) {
@@ -581,8 +364,7 @@ class PassableRoomCard extends LitElement {
     const entitiesReg = hass?.entities || {};
     const mediaReg = entitiesReg[mediaEntityId];
     const mediaState = states[mediaEntityId];
-    const rawMediaName = this._friendlyName(mediaEntityId, mediaState, { stripRoom: false });
-    const strippedMediaName = this._friendlyName(mediaEntityId, mediaState);
+    const mediaName = this._friendlyName(mediaEntityId, mediaState);
     const deviceId = mediaReg?.device_id || null;
 
     const numbers = [];
@@ -600,17 +382,12 @@ class PassableRoomCard extends LitElement {
         });
 
     const cleanLabel = (eid, st) => {
-      let label = this._friendlyName(eid, st, { stripRoom: false });
-      for (const prefix of [rawMediaName, strippedMediaName]) {
-        if (prefix && label.toLowerCase().startsWith(prefix.toLowerCase())) {
-          const stripped = label.slice(prefix.length).replace(/^[\s\-:_]+/, "").trim();
-          if (stripped) {
-            label = stripped;
-            break;
-          }
-        }
+      let label = this._friendlyName(eid, st);
+      if (mediaName && label.toLowerCase().startsWith(mediaName.toLowerCase())) {
+        const stripped = label.slice(mediaName.length).replace(/^[\s\-:_]+/, "").trim();
+        if (stripped) label = stripped;
       }
-      return this._stripRoomName(label, this._currentRoomNames);
+      return label;
     };
 
     candidateIds.forEach((eid) => {
@@ -618,7 +395,6 @@ class PassableRoomCard extends LitElement {
       if (!st || !this._isValidState(st)) return;
       const domain = eid.split(".")[0];
       const suffix = eid.split(".").slice(1).join(".");
-      // Exclude unrelated device entities unless on same device & not battery/firmware
       if (st.attributes?.device_class === "battery" || suffix.includes("firmware") || suffix.includes("update")) return;
 
       if (domain === "number") {
@@ -663,7 +439,6 @@ class PassableRoomCard extends LitElement {
     if (reg?.platform === "music_assistant" || /_ma$/i.test(mediaEntityId)) {
       return mediaEntityId;
     }
-    // Check sibling entity on same device or `_ma` suffix
     const maCandidate = `${mediaEntityId}_ma`;
     if (states[maCandidate]) return maCandidate;
     if (reg?.device_id) {
@@ -681,9 +456,6 @@ class PassableRoomCard extends LitElement {
     const areaId = c.area || "";
     const areaObj = hass?.areas?.[areaId] || null;
     const roomName = c.name || areaObj?.name || (areaId ? areaId.replace(/_/g, " ") : "Select an Area");
-    this._currentRoomNames = Array.from(
-      new Set([roomName, areaObj?.name].filter((n) => typeof n === "string" && n.trim()))
-    );
     const roomIcon = this._guessRoomIcon(areaObj, roomName);
 
     const excluded = new Set(Array.isArray(c.exclude_entities) ? c.exclude_entities : []);
@@ -716,19 +488,7 @@ class PassableRoomCard extends LitElement {
         areaEntityIds.push(eid);
       });
 
-    if (c.light_group && Array.isArray(states[c.light_group]?.attributes?.entity_id)) {
-      states[c.light_group].attributes.entity_id.forEach((mid) => {
-        if (mid && states[mid] && !seen.has(mid)) {
-          seen.add(mid);
-          areaEntityIds.push(mid);
-        }
-      });
-    }
-
     const activeIds = areaEntityIds.filter((eid) => !excluded.has(eid));
-    const deviceCount = areaId
-      ? Object.values(devicesReg).filter((d) => d && !d.disabled_by && d.area_id === areaId).length
-      : 0;
 
     const findBatteryForEntity = (entityId) => {
       const reg = entitiesReg[entityId];
@@ -764,11 +524,6 @@ class PassableRoomCard extends LitElement {
 
       if (domain === "light") {
         if (c.light_group && entityId === c.light_group) return;
-        const reg = entitiesReg[entityId];
-        const dev = reg?.device_id ? devicesReg[reg.device_id] : null;
-        if (c.filter_indicator_lights !== false && !pinnedSet.has(entityId) && this._isIndicatorLight(entityId, st, reg, dev)) {
-          return;
-        }
         const briRaw = st.attributes?.brightness;
         const brightness = st.state === "on"
           ? (briRaw != null ? Math.round((briRaw / 255) * 100) : 100)
@@ -908,7 +663,7 @@ class PassableRoomCard extends LitElement {
       };
     }
 
-    // Media Players (prioritize playing > paused > buffering > on > idle)
+    // Media Players
     const mediaPriority = { playing: 5, paused: 4, buffering: 3, on: 2, idle: 1 };
     const sortedMedia = [...mediaPlayers].sort(
       (a, b) => (mediaPriority[b.state] || 0) - (mediaPriority[a.state] || 0)
@@ -954,7 +709,6 @@ class PassableRoomCard extends LitElement {
       safety,
       hasSafetyAlert,
       alertLevel,
-      deviceCount,
       allDiscoveredIds: areaEntityIds,
       excludedSet: excluded,
     };
@@ -971,11 +725,22 @@ class PassableRoomCard extends LitElement {
     const title = attrs.media_title || (playing ? "Playing" : paused ? "Paused" : this._friendlyName(st.entity_id, st));
     const subtitle = isTv
       ? [appOrChannel, attrs.media_series_title].filter(Boolean).join(" · ") || this._friendlyName(st.entity_id, st)
-      : [attrs.media_artist, attrs.media_album_name].filter(Boolean).join(" · ") || this._friendlyName(st.entity_id, st);
+      : [attrs.media_album_name, attrs.media_artist].filter(Boolean).join(" • ") || this._friendlyName(st.entity_id, st);
 
     const badgeText = appOrChannel
       ? appOrChannel.slice(0, 5).toUpperCase()
       : (isTv ? "TV" : "MEDIA");
+
+    // Elapsed time calculation
+    const duration = typeof attrs.media_duration === "number" && attrs.media_duration > 0 ? attrs.media_duration : 0;
+    let position = typeof attrs.media_position === "number" ? attrs.media_position : 0;
+    if (playing && attrs.media_position_updated_at && duration > 0) {
+      const updatedMs = new Date(attrs.media_position_updated_at).getTime();
+      if (Number.isFinite(updatedMs)) {
+        const deltaSec = Math.max(0, (Date.now() - updatedMs) / 1000);
+        position = Math.min(duration, position + deltaSec);
+      }
+    }
 
     const maEntityId = this._findMusicAssistantEntity(st.entity_id, areaEntityIds);
     const speakerSettings = this._discoverSpeakerSettings(st.entity_id, areaEntityIds);
@@ -995,6 +760,10 @@ class PassableRoomCard extends LitElement {
       appOrChannel,
       badgeText,
       artworkUrl,
+      duration,
+      position,
+      shuffle: Boolean(attrs.shuffle),
+      repeat: attrs.repeat || "off",
       volume: attrs.volume_level != null ? Math.round(attrs.volume_level * 100) : null,
       muted: Boolean(attrs.is_volume_muted),
       sourceList,
@@ -1005,7 +774,7 @@ class PassableRoomCard extends LitElement {
     };
   }
 
-  // --- Slider Drag Helpers (Matches passable-lighting-card) ---
+  // --- Slider Drag Helpers ---
   _getSliderValue(key, fallback) {
     if (this._draggingSliders && this._draggingSliders[key] !== undefined) {
       return this._draggingSliders[key];
@@ -1096,6 +865,23 @@ class PassableRoomCard extends LitElement {
     this.hass.callService("media_player", service, { entity_id: media.id, ...data });
   }
 
+  _onSeekClick(media, ev) {
+    if (!this.hass || !media || !media.duration) return;
+    const rect = ev.currentTarget.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+    const seekPos = Math.round(ratio * media.duration);
+    this.hass.callService("media_player", "media_seek", {
+      entity_id: media.id,
+      seek_position: seekPos,
+    });
+  }
+
+  _cycleRepeat(media, ev) {
+    const order = ["off", "all", "one"];
+    const next = order[(order.indexOf(media.repeat) + 1) % order.length];
+    this._mediaAction(media, "repeat_set", { repeat: next }, ev);
+  }
+
   _onVolumeSliderChange(media, ev) {
     const pct = parseInt(ev.target.value, 10);
     this._clearSliderDrag(`vol:${media.id}`);
@@ -1157,248 +943,6 @@ class PassableRoomCard extends LitElement {
     if (room.humidity) parts.push(`${room.humidity.value}%`);
     if (room.lux) parts.push(`${room.lux.value} ${room.lux.unit}`);
     return parts.join(" · ");
-  }
-
-  _renderSquare(room) {
-    const anyLights = room.onLights.length > 0;
-    const isOccupied = Boolean(room.presence?.occupied);
-    const cardAlertClass = room.alertLevel === "danger" ? "state-alert" : (room.alertLevel === "warn" ? "state-warn" : "");
-    const iconTone = room.alertLevel === "danger" ? "alert" : (anyLights ? "lit" : "");
-    const popupOnly = this.config?.square_rail_action === "popup";
-    const mediaStyle = this.config?.square_media_style || "split";
-    const media = room.primaryMedia;
-    const mediaActive = Boolean(media && (media.playing || media.paused));
-    const primaryFan = room.fans[0] || null;
-    const unlockedLock = room.locks.find((lk) => lk.unlocked) || null;
-    const firstLock = unlockedLock || room.locks[0] || null;
-
-    // Zone 2 Hero Primary Readout
-    let heroVal = room.lights.length > 0 ? "All Off" : "Ready";
-    let heroTone = "";
-    if (room.temperature) {
-      heroVal = `${room.temperature.value.toFixed(1)}°`;
-    } else if (anyLights) {
-      heroVal = `${room.avgBrightness}%`;
-      heroTone = "lit";
-    } else if (room.presence) {
-      heroVal = isOccupied ? "Occupied" : "Clear";
-      if (isOccupied) heroTone = "occ";
-    }
-
-    // Zone 2 Sub-meta Line
-    const envMeta = [];
-    if (room.lux) envMeta.push(`${room.lux.value} ${room.lux.unit}`);
-    if (room.humidity) envMeta.push(`${room.humidity.value}%`);
-
-    let alertNote = "";
-    let alertNoteTone = "";
-    if (room.hasSafetyAlert) {
-      alertNote = "Alert";
-      alertNoteTone = "danger";
-    } else if (room.openContacts.length > 0) {
-      alertNote = `${room.openContacts.length} Open`;
-      alertNoteTone = "warn";
-    } else if (unlockedLock) {
-      alertNote = "Unlocked";
-      alertNoteTone = "warn";
-    }
-
-    const handleMediaClick = (e) => {
-      if (popupOnly) {
-        this._openModal("controls", e);
-      } else {
-        this._mediaAction(media, "media_play_pause", {}, e);
-      }
-    };
-
-    // Zone 3 Bottom Connected Action Dock (max 2 cells)
-    const dockBtns = [];
-    if (room.lights.length > 0) {
-      dockBtns.push({
-        key: "lights",
-        tone: anyLights ? "lit" : "",
-        icon: anyLights ? "mdi:lightbulb-on" : "mdi:lightbulb-outline",
-        label: anyLights ? `${room.onLights.length}/${room.lights.length}` : "Off",
-        pct: anyLights ? room.avgBrightness : 0,
-        title: popupOnly ? "Room Lights (Open Details)" : (anyLights ? "Turn Off Room Lights" : "Turn On Room Lights"),
-        onClick: (e) => (popupOnly ? this._openModal("controls", e) : this._toggleAllLights(room, e)),
-      });
-    }
-
-    if (room.hasSafetyAlert || room.openContacts.length > 0) {
-      dockBtns.push({
-        key: "alert",
-        tone: room.hasSafetyAlert ? "danger" : "warn",
-        icon: room.hasSafetyAlert ? "mdi:shield-alert" : "mdi:window-open-variant",
-        label: room.hasSafetyAlert ? "Alert" : `${room.openContacts.length} Open`,
-        title: "Open Room Details",
-        onClick: (e) => this._openModal("controls", e),
-      });
-    } else if (unlockedLock) {
-      dockBtns.push({
-        key: "lock",
-        tone: "warn",
-        icon: "mdi:lock-open-variant",
-        label: "Open",
-        title: popupOnly ? `${unlockedLock.name}: Unlocked` : `Lock ${unlockedLock.name}`,
-        onClick: (e) => (popupOnly ? this._openModal("controls", e) : this._toggleLock(unlockedLock, e)),
-      });
-    } else if (mediaActive) {
-      const mTone = media.playing ? "playing" : "";
-      if (mediaStyle === "dock") {
-        dockBtns.push({
-          key: "media",
-          tone: mTone,
-          flexGrow: 1.35,
-          thumbUrl: media.artworkUrl,
-          icon: media.playing ? "mdi:pause" : "mdi:play",
-          label: media.playing ? "Pause" : "Play",
-          title: popupOnly ? `${media.name} (${media.state})` : `${media.playing ? "Pause" : "Play"} ${media.name}`,
-          onClick: handleMediaClick,
-        });
-      } else if (mediaStyle === "wash") {
-        dockBtns.push({
-          key: "media",
-          tone: mTone,
-          thumbUrl: media.artworkUrl,
-          icon: media.playing ? "mdi:pause" : "mdi:play",
-          label: "",
-          title: popupOnly ? `${media.name} (${media.state})` : `${media.playing ? "Pause" : "Play"} ${media.name}`,
-          onClick: handleMediaClick,
-        });
-      } else {
-        // "split" style: artwork is in Zone 2; dock shows compact media title/app pill
-        dockBtns.push({
-          key: "media",
-          tone: mTone,
-          icon: media.playing ? "mdi:music-note" : "mdi:pause",
-          label: media.rawTitle || media.appOrChannel || media.name,
-          title: popupOnly ? `${media.name} (${media.state})` : `${media.playing ? "Pause" : "Play"} ${media.name}`,
-          onClick: handleMediaClick,
-        });
-      }
-    } else if (primaryFan) {
-      dockBtns.push({
-        key: "fan",
-        tone: primaryFan.on ? "playing" : "",
-        icon: "mdi:fan",
-        label: primaryFan.on ? `${primaryFan.percentage}%` : "Off",
-        title: popupOnly ? primaryFan.name : `Cycle ${primaryFan.name}`,
-        onClick: (e) => (popupOnly ? this._openModal("controls", e) : this._cycleFan(primaryFan, e)),
-      });
-    } else if (firstLock) {
-      dockBtns.push({
-        key: "lock",
-        tone: "good",
-        icon: "mdi:lock",
-        label: "Locked",
-        title: popupOnly ? `${firstLock.name}: Locked` : `Unlock ${firstLock.name}`,
-        onClick: (e) => (popupOnly ? this._openModal("controls", e) : this._toggleLock(firstLock, e)),
-      });
-    } else if (media) {
-      dockBtns.push({
-        key: "media",
-        tone: "",
-        icon: media.isTv ? "mdi:television" : "mdi:play",
-        label: media.appOrChannel || media.name,
-        title: popupOnly ? `${media.name} (${media.state})` : `Play ${media.name}`,
-        onClick: handleMediaClick,
-      });
-    }
-
-    return html`
-      <ha-card
-        class="square-card ${cardAlertClass} ${isOccupied ? "state-occupied" : ""} ${anyLights ? "state-lit" : ""}"
-        @click=${(e) => this._openModal("controls", e)}
-      >
-        <ha-ripple></ha-ripple>
-        ${mediaStyle === "wash" && mediaActive && media.artworkUrl
-          ? html`<div class="bento-art-wash ${media.playing ? "playing" : "paused"}" style="background-image:url('${media.artworkUrl}');"></div>`
-          : nothingTemplate}
-
-        <div class="bento-inner">
-          <!-- Zone 1: Room Identity -->
-          <div class="bento-header">
-            <div class="bento-room-icon ${iconTone}">
-              <ha-icon icon="${room.roomIcon}"></ha-icon>
-              ${room.presence
-                ? html`<span class="bento-occ-dot ${isOccupied ? "on" : ""}" title="${isOccupied ? "Occupied" : "Clear"}"></span>`
-                : nothingTemplate}
-            </div>
-            <div class="bento-title-col">
-              <div class="bento-room-name">${room.roomName}</div>
-              ${this.config?.show_entity_count
-                ? html`<div class="bento-counts">${room.deviceCount} devices · ${room.allDiscoveredIds.length} entities</div>`
-                : nothingTemplate}
-            </div>
-          </div>
-
-          <!-- Zone 2: Center Hero Readout (+ Optional Split Cover Art) -->
-          <div class="bento-hero">
-            <div class="bento-hero-left">
-              <div class="bento-hero-val ${heroTone}">${heroVal}</div>
-              <div class="bento-hero-sub">
-                ${mediaStyle === "wash" && mediaActive
-                  ? html`<span class="bento-sub-truncate">♪ ${media.title}</span>`
-                  : html`
-                      ${envMeta.length > 0 ? html`<span>${envMeta.join(" · ")}</span>` : nothingTemplate}
-                      ${alertNote
-                        ? html`<span class="bento-alert-txt ${alertNoteTone}">${envMeta.length > 0 ? " · " : ""}${alertNote}</span>`
-                        : nothingTemplate}
-                    `}
-              </div>
-            </div>
-
-            ${mediaStyle === "split" && mediaActive
-              ? html`
-                  <button
-                    type="button"
-                    class="bento-art-hero"
-                    title="${popupOnly ? `${media.name} (Open Details)` : `${media.playing ? "Pause" : "Play"} ${media.title}`}"
-                    aria-label="${media.playing ? "Pause" : "Play"} ${media.title}"
-                    @click=${handleMediaClick}
-                  >
-                    <ha-ripple></ha-ripple>
-                    ${media.artworkUrl
-                      ? html`<img class="bento-art-img" src="${media.artworkUrl}" alt="" />`
-                      : html`<div class="bento-art-fallback ${media.isTv ? "tv" : ""}">${media.badgeText}</div>`}
-                    <div class="bento-art-overlay">
-                      <ha-icon icon="${media.playing ? "mdi:pause" : "mdi:play"}"></ha-icon>
-                    </div>
-                  </button>
-                `
-              : nothingTemplate}
-          </div>
-
-          <!-- Zone 3: Bottom M3E Connected Action Dock -->
-          ${dockBtns.length > 0
-            ? html`
-                <div class="bento-dock">
-                  ${dockBtns.map((btn, idx) => {
-                    const posClass = dockBtns.length === 1 ? "solo" : (idx === 0 ? "left" : "right");
-                    return html`
-                      <button
-                        type="button"
-                        class="bento-dock-btn ${posClass} ${btn.tone}"
-                        style="${btn.flexGrow ? `flex:${btn.flexGrow} 1 0;` : ""}"
-                        title="${btn.title}"
-                        aria-label="${btn.title}"
-                        @click=${btn.onClick}
-                      >
-                        <ha-ripple></ha-ripple>
-                        ${btn.thumbUrl ? html`<img class="bento-dock-thumb" src="${btn.thumbUrl}" alt="" />` : nothingTemplate}
-                        <ha-icon icon="${btn.icon}"></ha-icon>
-                        ${btn.label ? html`<span class="bento-dock-label">${btn.label}</span>` : nothingTemplate}
-                        ${btn.pct > 0 ? html`<span class="bento-dock-bar" style="width:${btn.pct}%;"></span>` : nothingTemplate}
-                      </button>
-                    `;
-                  })}
-                </div>
-              `
-            : nothingTemplate}
-        </div>
-      </ha-card>
-    `;
   }
 
   _renderCompact(room) {
@@ -1548,195 +1092,289 @@ class PassableRoomCard extends LitElement {
     const media = room.primaryMedia;
     if (!media) return nothingTemplate;
     const volPct = media.volume != null ? Math.round(this._getSliderValue(`vol:${media.id}`, media.volume)) : null;
+    const progressPct = media.duration > 0 ? Math.max(0, Math.min(100, (media.position / media.duration) * 100)) : 0;
+
+    const palette = this._artworkPalette && this._artworkPalette.url === media.artworkUrl ? this._artworkPalette : null;
+    const tileStyle = palette
+      ? `--mp-bg: ${palette.bg}; --mp-accent: ${palette.accent}; --mp-track-bg: ${palette.trackBg}; --mp-on-bg: ${palette.onBg}; background: var(--mp-bg); color: var(--mp-on-bg);`
+      : "";
+
+    const repeatIcon = media.repeat === "one" ? "mdi:repeat-once" : (media.repeat === "all" ? "mdi:repeat" : "mdi:repeat-off");
 
     return html`
-      <div class="m3-tile ${media.playing ? "media-active" : ""} media-tile">
-        ${room.allMedia.length === 2
+      <div class="m3-tile media-tile ${palette ? "has-art-theme" : ""}" style="${tileStyle}">
+        <!-- Top Player Bar -->
+        <div class="mp-top-bar">
+          <div class="mp-player-id clickable" @click=${(e) => this._openMoreInfo(media.id, e)}>
+            <ha-icon icon="${media.isTv ? "mdi:television" : "mdi:speaker"}"></ha-icon>
+            <span>${media.name}</span>
+          </div>
+          <button
+            type="button"
+            class="mp-icon-btn"
+            aria-label="Player Details"
+            @click=${(e) => this._openMoreInfo(media.id, e)}
+          >
+            <ha-ripple></ha-ripple>
+            <ha-icon icon="mdi:dots-vertical"></ha-icon>
+          </button>
+        </div>
+
+        ${room.allMedia.length > 1
           ? html`
-              <div class="m3-seg-tabs media-switcher-tabs" role="tablist" aria-label="Room Media Players">
+              <div class="m3-seg-tabs" role="tablist" aria-label="Room Media Players">
                 ${room.allMedia.map(
                   (mp) => html`
                     <button
                       type="button"
                       class="m3-seg-tab ${mp.id === media.id ? "active-tab" : ""}"
-                      title="${mp.name}"
                       @click=${() => {
                         this._selectedMediaId = mp.id;
                         this._speakerSettingsOpen = false;
                       }}
                     >
                       <ha-ripple></ha-ripple>
-                      <span class="media-tab-label">${mp.name}</span>
+                      <span>${mp.name}</span>
                     </button>
                   `
                 )}
               </div>
             `
-          : room.allMedia.length >= 3
-            ? html`
-                <div class="m3-select-wrap">
-                  <ha-icon icon="mdi:speaker-multiple" class="m3-select-icon"></ha-icon>
-                  <select
-                    class="media-source-select with-leading-icon"
-                    aria-label="Select Room Media Player"
-                    .value=${media.id}
-                    @change=${(e) => {
-                      this._selectedMediaId = e.target.value;
-                      this._speakerSettingsOpen = false;
-                    }}
-                  >
-                    ${room.allMedia.map(
-                      (mp) => html`<option value="${mp.id}" ?selected=${mp.id === media.id}>${mp.name} (${mp.state})</option>`
-                    )}
-                  </select>
-                  <ha-icon icon="mdi:chevron-down" class="m3-select-chevron"></ha-icon>
+          : nothingTemplate}
+
+        <!-- Centered Square Album Art / Speaker Placeholder -->
+        <div class="mp-art-frame clickable" @click=${(e) => this._openMoreInfo(media.id, e)}>
+          ${media.artworkUrl
+            ? html`<img class="mp-art-img" src="${media.artworkUrl}" alt="${media.title}" />`
+            : html`
+                <div class="mp-art-placeholder">
+                  <ha-icon icon="${media.isTv ? "mdi:television" : "mdi:speaker"}"></ha-icon>
                 </div>
-              `
-            : nothingTemplate}
-
-        <div class="media-top">
-          <div class="media-info clickable" @click=${(e) => this._openMoreInfo(media.id, e)}>
-            ${this._renderMediaThumb(media, false)}
-            <div class="media-text">
-              <div class="media-title">${media.title}</div>
-              <div class="media-sub">${media.subtitle}</div>
-              ${media.appOrChannel && !media.isTv
-                ? html`<div class="media-sub">${media.appOrChannel}</div>`
-                : nothingTemplate}
-            </div>
-          </div>
-
-          <span class="m3-pill compact-pill ${media.playing ? "primary" : ""}" @click=${(e) => this._openMoreInfo(media.id, e)}>
-            <span>${media.state}</span>
-          </span>
+              `}
         </div>
 
-        <!-- Transport + Radio Mix + Speaker Settings -->
-        <div class="media-actions-row">
-          <div class="media-transport">
-            <button
-              type="button"
-              class="m3-circle-btn sm"
-              aria-label="Previous"
-              title="Previous"
-              @click=${(e) => this._mediaAction(media, "media_previous_track", {}, e)}
-            >
-              <ha-ripple></ha-ripple>
-              <ha-icon icon="mdi:skip-previous"></ha-icon>
-            </button>
-            <button
-              type="button"
-              class="m3-circle-btn ${media.playing ? "active" : ""}"
-              aria-label="Play or Pause"
-              title="Play / Pause"
-              @click=${(e) => this._mediaAction(media, "media_play_pause", {}, e)}
-            >
-              <ha-ripple></ha-ripple>
-              <ha-icon icon="${media.playing ? "mdi:pause" : "mdi:play"}"></ha-icon>
-            </button>
-            <button
-              type="button"
-              class="m3-circle-btn sm"
-              aria-label="Next"
-              title="Next"
-              @click=${(e) => this._mediaAction(media, "media_next_track", {}, e)}
-            >
-              <ha-ripple></ha-ripple>
-              <ha-icon icon="mdi:skip-next"></ha-icon>
-            </button>
+        <!-- Centered Title/Subtitle Flanked by Heart & Radio Mix -->
+        <div class="mp-meta-row">
+          <button
+            type="button"
+            class="mp-icon-btn"
+            title="View Media Info"
+            aria-label="View Media Info"
+            @click=${(e) => this._openMoreInfo(media.id, e)}
+          >
+            <ha-ripple></ha-ripple>
+            <ha-icon icon="mdi:heart-outline"></ha-icon>
+          </button>
+
+          <div class="mp-meta-center">
+            <div class="mp-title">${media.title}</div>
+            <div class="mp-subtitle">${media.subtitle}</div>
           </div>
 
-          ${media.canRadioMix || media.speakerSettings.hasAny
-            ? html`
-                <div class="media-extras">
-                  ${media.canRadioMix
-                    ? html`
-                        <button
-                          type="button"
-                          class="m3-pill compact-pill"
-                          title="Start Radio & Similar Music Mix"
-                          @click=${(e) => this._startRadioMix(media, e)}
-                        >
-                          <ha-ripple></ha-ripple>
-                          <ha-icon icon="mdi:radio-tower"></ha-icon>
-                          <span>Radio Mix</span>
-                        </button>
-                      `
-                    : nothingTemplate}
-
-                  ${media.speakerSettings.hasAny
-                    ? html`
-                        <button
-                          type="button"
-                          class="m3-pill compact-pill ${this._speakerSettingsOpen ? "primary" : ""}"
-                          title="Speaker Settings"
-                          @click=${(e) => {
-                            e.stopPropagation();
-                            this._speakerSettingsOpen = !this._speakerSettingsOpen;
-                          }}
-                        >
-                          <ha-ripple></ha-ripple>
-                          <ha-icon icon="mdi:tune-vertical"></ha-icon>
-                          <span>Speaker</span>
-                        </button>
-                      `
-                    : nothingTemplate}
-                </div>
-              `
-            : nothingTemplate}
-
-          ${media.sourceList.length > 0
-            ? html`
-                <div class="m3-select-wrap">
-                  <select
-                    class="media-source-select"
-                    aria-label="Select Source"
-                    .value=${media.currentSource}
-                    @change=${(e) => this._mediaAction(media, "select_source", { source: e.target.value }, e)}
-                  >
-                    <option value="" disabled>Source</option>
-                    ${media.sourceList.map(
-                      (src) => html`<option value="${src}" ?selected=${src === media.currentSource}>${src}</option>`
-                    )}
-                  </select>
-                  <ha-icon icon="mdi:chevron-down" class="m3-select-chevron"></ha-icon>
-                </div>
-              `
-            : nothingTemplate}
+          <button
+            type="button"
+            class="mp-icon-btn ${media.canRadioMix ? "" : "muted-icon"}"
+            title="Start Radio & Similar Music Mix"
+            aria-label="Start Radio Mix"
+            @click=${(e) => this._startRadioMix(media, e)}
+          >
+            <ha-ripple></ha-ripple>
+            <ha-icon icon="mdi:broadcast"></ha-icon>
+          </button>
         </div>
 
-        <!-- M3 Expressive Volume Slider -->
-        ${volPct != null
+        <!-- Elapsed Time Progress Bar (Wavy when playing, Straight when paused) -->
+        ${media.duration > 0
           ? html`
-              <div class="slider-row media-vol-row">
-                <button
-                  type="button"
-                  class="m3-circle-btn sm"
-                  aria-label="Mute or Unmute"
-                  @click=${(e) => this._mediaAction(media, "volume_mute", { is_volume_muted: !media.muted }, e)}
+              <div class="mp-progress-wrap">
+                <div
+                  class="progress-hit-area"
+                  role="slider"
+                  aria-label="Seek Position"
+                  aria-valuemin="0"
+                  aria-valuemax="${Math.round(media.duration)}"
+                  aria-valuenow="${Math.round(media.position)}"
+                  @click=${(e) => this._onSeekClick(media, e)}
                 >
-                  <ha-ripple></ha-ripple>
-                  <ha-icon icon="${media.muted ? "mdi:volume-off" : "mdi:volume-high"}"></ha-icon>
-                </button>
-                <div class="slider-track">
-                  <div class="slider-fill primary" style="width:${media.muted ? 0 : volPct}%;"></div>
+                  <div class="progress-root">
+                    <div class="inactive-track" style="width:calc(${100 - progressPct}% - 4px);"></div>
+                    ${media.playing
+                      ? html`
+                          <div class="active-wave-clip" style="width:${progressPct}%;">
+                            <svg class="active-wave-svg" viewBox="0 0 200 12" preserveAspectRatio="none">
+                              <defs>
+                                <pattern id="mp-wave-${media.id.replace(/[^a-zA-Z0-9]/g, "")}" width="20" height="12" patternUnits="userSpaceOnUse">
+                                  <path d="M 0 6 Q 5 1, 10 6 T 20 6" fill="none" stroke="var(--mp-accent, var(--m3-primary))" stroke-width="2.5" stroke-linecap="round"></path>
+                                </pattern>
+                              </defs>
+                              <rect class="active-wave-rect" x="0" y="0" width="240" height="12" fill="url(#mp-wave-${media.id.replace(/[^a-zA-Z0-9]/g, "")})"></rect>
+                            </svg>
+                          </div>
+                        `
+                      : html`<div class="active-straight" style="width:${progressPct}%;"></div>`}
+                    <div class="progress-thumb" style="left:${progressPct}%;"></div>
+                    <div class="progress-stop-dot"></div>
+                  </div>
+                </div>
+                <div class="progress-times">
+                  <span>${formatDuration(media.position)}</span>
+                  <span>${formatDuration(media.duration)}</span>
+                </div>
+              </div>
+            `
+          : nothingTemplate}
+
+        <!-- Centered 5-Button Transport Row with Large 60px Play/Pause -->
+        <div class="mp-transport-row">
+          <button
+            type="button"
+            class="mp-icon-btn ${media.shuffle ? "accent" : ""}"
+            aria-label="Shuffle"
+            title="Shuffle"
+            @click=${(e) => this._mediaAction(media, "shuffle_set", { shuffle: !media.shuffle }, e)}
+          >
+            <ha-ripple></ha-ripple>
+            <ha-icon icon="mdi:shuffle-variant"></ha-icon>
+          </button>
+
+          <button
+            type="button"
+            class="mp-icon-btn lg"
+            aria-label="Previous"
+            title="Previous"
+            @click=${(e) => this._mediaAction(media, "media_previous_track", {}, e)}
+          >
+            <ha-ripple></ha-ripple>
+            <ha-icon icon="mdi:skip-previous"></ha-icon>
+          </button>
+
+          <button
+            type="button"
+            class="play-hero-btn"
+            aria-label="Play or Pause"
+            title="Play / Pause"
+            @click=${(e) => this._mediaAction(media, "media_play_pause", {}, e)}
+          >
+            <ha-ripple></ha-ripple>
+            <ha-icon icon="${media.playing ? "mdi:pause" : "mdi:play"}"></ha-icon>
+          </button>
+
+          <button
+            type="button"
+            class="mp-icon-btn lg"
+            aria-label="Next"
+            title="Next"
+            @click=${(e) => this._mediaAction(media, "media_next_track", {}, e)}
+          >
+            <ha-ripple></ha-ripple>
+            <ha-icon icon="mdi:skip-next"></ha-icon>
+          </button>
+
+          <button
+            type="button"
+            class="mp-icon-btn ${media.repeat !== "off" ? "accent" : ""}"
+            aria-label="Repeat"
+            title="Repeat (${media.repeat})"
+            @click=${(e) => this._cycleRepeat(media, e)}
+          >
+            <ha-ripple></ha-ripple>
+            <ha-icon icon="${repeatIcon}"></ha-icon>
+          </button>
+        </div>
+
+        <!-- Volume Slider (- / + inside track) + Power -->
+        <div class="mp-vol-row">
+          <button
+            type="button"
+            class="mp-icon-btn"
+            aria-label="Mute or Unmute"
+            @click=${(e) => this._mediaAction(media, "volume_mute", { is_volume_muted: !media.muted }, e)}
+          >
+            <ha-ripple></ha-ripple>
+            <ha-icon icon="${media.muted ? "mdi:volume-off" : "mdi:volume-high"}"></ha-icon>
+          </button>
+
+          ${volPct != null
+            ? html`
+                <div class="slider-track vol-track">
+                  <div class="slider-fill mp" style="width:${media.muted ? 0 : volPct}%;"></div>
+                  <span class="vol-sign left">−</span>
+                  <span class="vol-sign right">+</span>
                   <input
                     type="range"
                     min="0"
                     max="100"
                     .value=${String(media.muted ? 0 : volPct)}
-                    class="dimmer-range primary"
+                    class="dimmer-range mp"
                     aria-label="Media Volume"
                     @input=${(e) => this._onSliderInput(`vol:${media.id}`, e)}
                     @change=${(e) => this._onVolumeSliderChange(media, e)}
                   />
                 </div>
-                <span class="slider-val">${media.muted ? "Muted" : `${volPct}%`}</span>
-              </div>
-            `
-          : nothingTemplate}
+              `
+            : html`<div class="flex-1"></div>`}
 
-        <!-- Inline Speaker Settings Tray (from passable-media-player-card) -->
+          <button
+            type="button"
+            class="mp-icon-btn"
+            aria-label="Power"
+            title="Toggle Power"
+            @click=${(e) => this._mediaAction(media, "toggle", {}, e)}
+          >
+            <ha-ripple></ha-ripple>
+            <ha-icon icon="mdi:power"></ha-icon>
+          </button>
+        </div>
+
+        <!-- Bottom Utility Bar (Speaker Settings, Source, More/Queue) -->
+        <div class="mp-bottom-bar">
+          ${media.speakerSettings.hasAny
+            ? html`
+                <button
+                  type="button"
+                  class="mp-util-btn ${this._speakerSettingsOpen ? "active" : ""}"
+                  title="Speaker Settings"
+                  @click=${(e) => {
+                    e.stopPropagation();
+                    this._speakerSettingsOpen = !this._speakerSettingsOpen;
+                  }}
+                >
+                  <ha-ripple></ha-ripple>
+                  <ha-icon icon="mdi:tune-variant"></ha-icon>
+                  <span>Settings</span>
+                </button>
+              `
+            : nothingTemplate}
+
+          ${media.sourceList.length > 0
+            ? html`
+                <select
+                  class="media-source-select"
+                  aria-label="Select Source"
+                  .value=${media.currentSource}
+                  @change=${(e) => this._mediaAction(media, "select_source", { source: e.target.value }, e)}
+                >
+                  <option value="" disabled>Source</option>
+                  ${media.sourceList.map(
+                    (src) => html`<option value="${src}" ?selected=${src === media.currentSource}>${src}</option>`
+                  )}
+                </select>
+              `
+            : nothingTemplate}
+
+          <button
+            type="button"
+            class="mp-util-btn"
+            title="Media Details & Queue"
+            @click=${(e) => this._openMoreInfo(media.id, e)}
+          >
+            <ha-ripple></ha-ripple>
+            <ha-icon icon="mdi:playlist-music"></ha-icon>
+            <span>Queue</span>
+          </button>
+        </div>
+
+        <!-- Inline Speaker Settings Tray -->
         ${this._speakerSettingsOpen && media.speakerSettings.hasAny
           ? html`
               <div class="speaker-settings-tray">
@@ -1749,15 +1387,15 @@ class PassableRoomCard extends LitElement {
                   return html`
                     <div class="slider-row">
                       <span class="slider-label wide">${num.label}</span>
-                      <div class="slider-track small-flex">
-                        <div class="slider-fill primary" style="width:${pct}%;"></div>
+                      <div class="slider-track">
+                        <div class="slider-fill mp" style="width:${pct}%;"></div>
                         <input
                           type="range"
                           min="${num.min}"
                           max="${num.max}"
                           step="${num.step}"
                           .value=${String(curVal)}
-                          class="dimmer-range primary"
+                          class="dimmer-range mp"
                           aria-label="${num.label}"
                           @input=${(e) => this._onSliderInput(`num:${num.id}`, e)}
                           @change=${(e) => this._onSettingNumberChange(num, e)}
@@ -1952,17 +1590,16 @@ class PassableRoomCard extends LitElement {
                         </div>
                         ${pinnedLights.length > 0
                           ? html`
-                              <div class="lights-quick-list">
+                              <div class="chip-wrap">
                                 ${pinnedLights.map(
                                   (l) => html`
                                     <button
                                       type="button"
-                                      class="m3-pill compact-pill light-quick-row ${l.on ? "lights-on" : ""}"
+                                      class="m3-pill compact-pill ${l.on ? "lights-on" : ""}"
                                       @click=${(e) => this._toggleSingleLight(l, e)}
                                     >
                                       <ha-ripple></ha-ripple>
-                                      <span class="light-quick-name">${l.name}</span>
-                                      <span class="light-quick-state">${l.on ? (l.supportsDimming ? `${l.brightness}%` : "On") : "Off"}</span>
+                                      <span>${l.name}${l.on && l.supportsDimming ? ` · ${l.brightness}%` : ""}</span>
                                     </button>
                                   `
                                 )}
@@ -1971,37 +1608,54 @@ class PassableRoomCard extends LitElement {
                           : nothingTemplate}
                       `
                     : html`
+                        <!-- Passable-Lighting-Card style Individual Light Rows -->
                         <div class="individual-lights">
                           ${room.lights.map((l) => {
                             const lPct = Math.round(this._getSliderValue(l.id, l.on ? l.brightness : 0));
                             return html`
-                              <div class="ind-light-row">
-                                <button
-                                  type="button"
-                                  class="m3-pill compact-pill ind-name ${l.on ? "lights-on" : ""}"
-                                  @click=${(e) => this._toggleSingleLight(l, e)}
-                                >
-                                  <ha-ripple></ha-ripple>
-                                  <span class="pill-truncate">${l.name}</span>
-                                </button>
-                                ${l.supportsDimming
-                                  ? html`
-                                      <div class="slider-track">
-                                        <div class="slider-fill" style="width:${lPct}%;"></div>
-                                        <input
-                                          type="range"
-                                          min="0"
-                                          max="100"
-                                          .value=${String(lPct)}
-                                          class="dimmer-range"
-                                          aria-label="${l.name} Brightness"
-                                          @input=${(e) => this._onSliderInput(l.id, e)}
-                                          @change=${(e) => this._onSingleLightSliderChange(l, e)}
-                                        />
-                                      </div>
-                                      <span class="slider-val ${l.on ? "lit" : ""}">${lPct}%</span>
-                                    `
-                                  : html`<span class="onoff-label">${l.on ? "On" : "Off"}</span>`}
+                              <div class="light-item-row ${l.on ? "lit" : ""}">
+                                <div class="light-item-main">
+                                  <div class="light-item-left">
+                                    <button
+                                      type="button"
+                                      class="bulb-toggle-btn ${l.on ? "lit" : ""}"
+                                      aria-label="Toggle ${l.name}"
+                                      @click=${(e) => this._toggleSingleLight(l, e)}
+                                    >
+                                      <ha-ripple></ha-ripple>
+                                      <ha-icon icon="${l.on ? "mdi:lightbulb" : "mdi:lightbulb-outline"}"></ha-icon>
+                                    </button>
+                                    <div class="light-item-text">
+                                      <button
+                                        type="button"
+                                        class="light-name-btn ${l.on ? "lit" : ""}"
+                                        @click=${(e) => this._openMoreInfo(l.id, e)}
+                                      >${l.name}</button>
+                                      <div class="light-item-sub">${room.roomName}</div>
+                                    </div>
+                                  </div>
+
+                                  ${l.supportsDimming
+                                    ? html`
+                                        <div class="light-item-right">
+                                          <div class="slider-track small-light">
+                                            <div class="slider-fill" style="width:${lPct}%;"></div>
+                                            <input
+                                              type="range"
+                                              min="0"
+                                              max="100"
+                                              .value=${String(lPct)}
+                                              class="dimmer-range"
+                                              aria-label="${l.name} Brightness"
+                                              @input=${(e) => this._onSliderInput(l.id, e)}
+                                              @change=${(e) => this._onSingleLightSliderChange(l, e)}
+                                            />
+                                          </div>
+                                          <span class="slider-val ${l.on ? "lit" : ""}">${lPct}%</span>
+                                        </div>
+                                      `
+                                    : html`<span class="onoff-label">${l.on ? "On" : "Off"}</span>`}
+                                </div>
                               </div>
                             `;
                           })}
@@ -2048,7 +1702,6 @@ class PassableRoomCard extends LitElement {
         ${room.presence || (room.primaryMedia && room.locks.length > 0) || room.contacts.length > 0 || room.safety.length > 0
           ? html`
               <div class="m3-tile status-footer-tile">
-                <span class="tile-kicker">Room Status</span>
                 <div class="chip-wrap">
                   ${room.presence
                     ? html`
@@ -2158,19 +1811,15 @@ class PassableRoomCard extends LitElement {
                         </button>
                       `
                     : nothingTemplate}
-                  ${this.config?.show_discovery_tab === true
-                    ? html`
-                        <button
-                          type="button"
-                          class="m3-circle-btn"
-                          title="Auto-Discovered Entities"
-                          @click=${(e) => this._openModal("discovery", e)}
-                        >
-                          <ha-ripple></ha-ripple>
-                          <ha-icon icon="mdi:tune-variant"></ha-icon>
-                        </button>
-                      `
-                    : nothingTemplate}
+                  <button
+                    type="button"
+                    class="m3-circle-btn"
+                    title="Auto-Discovered Entities"
+                    @click=${(e) => this._openModal("discovery", e)}
+                  >
+                    <ha-ripple></ha-ripple>
+                    <ha-icon icon="mdi:tune-variant"></ha-icon>
+                  </button>
                 </div>
               </div>
             `
@@ -2193,9 +1842,7 @@ class PassableRoomCard extends LitElement {
       <div
         class="popup-overlay ${this._modalClosing ? "closing" : ""}"
         @click=${(ev) => {
-          if (ev.target === ev.currentTarget && Date.now() - (this._modalOpenedAt || 0) >= 250) {
-            this._closeModal(ev);
-          }
+          if (ev.target === ev.currentTarget) this._closeModal(ev);
         }}
       >
         <div
@@ -2204,10 +1851,6 @@ class PassableRoomCard extends LitElement {
           aria-modal="true"
           aria-label="${room.roomName} Room Overview"
           @click=${(ev) => ev.stopPropagation()}
-          @touchstart=${this._handlePopupTouchStart}
-          @touchmove=${this._handlePopupTouchMove}
-          @touchend=${this._handlePopupTouchEnd}
-          @touchcancel=${this._handlePopupTouchEnd}
         >
           <div class="drag-handle"></div>
           <div class="toast ${this._toastVisible ? "show" : ""}" role="status" aria-live="polite">
@@ -2215,7 +1858,6 @@ class PassableRoomCard extends LitElement {
             <span>${this._toastMessage}</span>
           </div>
 
-          <!-- Passable M3 Expressive Popup Header (Close X on LEFT) -->
           <div class="popup-header">
             <button
               type="button"
@@ -2257,34 +1899,29 @@ class PassableRoomCard extends LitElement {
               : nothingTemplate}
           </div>
 
-          ${this.config?.show_discovery_tab === true
-            ? html`
-                <!-- Passable M3 Expressive Connected Tabs -->
-                <div class="popup-tabs" role="tablist">
-                  <button
-                    type="button"
-                    class="popup-tab ${this._modalTab === "controls" ? "active-tab" : ""}"
-                    @click=${() => { this._modalTab = "controls"; }}
-                  >
-                    <ha-ripple></ha-ripple>
-                    <ha-icon icon="mdi:view-dashboard-outline"></ha-icon>
-                    <span>Room Overview</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="popup-tab ${this._modalTab === "discovery" ? "active-tab" : ""}"
-                    @click=${() => { this._modalTab = "discovery"; }}
-                  >
-                    <ha-ripple></ha-ripple>
-                    <ha-icon icon="mdi:radar"></ha-icon>
-                    <span>Auto-Discovered (${room.allDiscoveredIds.length})</span>
-                  </button>
-                </div>
-              `
-            : nothingTemplate}
+          <div class="popup-tabs" role="tablist">
+            <button
+              type="button"
+              class="popup-tab ${this._modalTab === "controls" ? "active-tab" : ""}"
+              @click=${() => { this._modalTab = "controls"; }}
+            >
+              <ha-ripple></ha-ripple>
+              <ha-icon icon="mdi:view-dashboard-outline"></ha-icon>
+              <span>Room Overview</span>
+            </button>
+            <button
+              type="button"
+              class="popup-tab ${this._modalTab === "discovery" ? "active-tab" : ""}"
+              @click=${() => { this._modalTab = "discovery"; }}
+            >
+              <ha-ripple></ha-ripple>
+              <ha-icon icon="mdi:radar"></ha-icon>
+              <span>Auto-Discovered (${room.allDiscoveredIds.length})</span>
+            </button>
+          </div>
 
           <div class="modal-scroll-area thin-scroll">
-            ${this.config?.show_discovery_tab !== true || this._modalTab === "controls"
+            ${this._modalTab === "controls"
               ? this._renderExpandedBody(room)
               : html`
                   <div class="discovery-list">
@@ -2320,12 +1957,24 @@ class PassableRoomCard extends LitElement {
     if (!this.hass || !this.config) return html``;
     const room = this._discoverRoom();
 
+    const showExpanded = this.config.layout === "expanded" || (this._modalOpen && this._modalTab === "controls");
+    if (showExpanded && room.primaryMedia?.playing && room.primaryMedia.duration > 0) {
+      this._startTicker();
+    } else {
+      this._stopTicker();
+    }
+
+    if (showExpanded && room.primaryMedia?.artworkUrl) {
+      this._extractArtworkColors(room.primaryMedia.artworkUrl);
+    } else if (!room.primaryMedia?.artworkUrl && this._lastArtUrl) {
+      this._lastArtUrl = null;
+      this._artworkPalette = null;
+    }
+
     return html`
       ${this.config.layout === "expanded"
         ? this._renderExpandedCard(room)
-        : this.config.layout === "square"
-          ? this._renderSquare(room)
-          : this._renderCompact(room)}
+        : this._renderCompact(room)}
       ${this._renderModal(room)}
       ${!this._modalOpen
         ? html`
@@ -2422,294 +2071,6 @@ class PassableRoomCard extends LitElement {
         display: flex;
         flex-direction: column;
         gap: 12px;
-        container-type: inline-size;
-      }
-      @container (max-width: 240px) {
-        .compact-wrap { padding: 12px; gap: 10px; }
-        .compact-header .m3-circle-btn { display: none; }
-        .room-icon-wrap { width: 38px; height: 38px; --mdc-icon-size: 20px; }
-        .room-title { font-size: 14px; }
-      }
-
-      /* AUTO-SCALING M3E STRUCTURED BENTO SQUARE TILE */
-      ha-card.square-card {
-        container-type: inline-size;
-        aspect-ratio: 1 / 1;
-        cursor: pointer;
-        position: relative;
-        overflow: hidden;
-      }
-      ha-card.square-card:active {
-        transform: scale(0.985);
-      }
-      ha-card.square-card.state-occupied:not(.state-alert):not(.state-warn) {
-        border-color: color-mix(in srgb, var(--m3-primary) 60%, transparent);
-        box-shadow: 0 0 0 1px color-mix(in srgb, var(--m3-primary) 24%, transparent), var(--md-sys-elevation-level1, 0 2px 10px color-mix(in srgb, var(--m3-primary) 14%, transparent));
-      }
-      .bento-art-wash {
-        position: absolute;
-        inset: 0;
-        z-index: 0;
-        pointer-events: none;
-        background-size: cover;
-        background-position: center;
-        opacity: 0.24;
-        -webkit-mask-image: radial-gradient(circle at 82% 52%, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.35) 55%, rgba(0, 0, 0, 0) 92%);
-        mask-image: radial-gradient(circle at 82% 52%, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.35) 55%, rgba(0, 0, 0, 0) 92%);
-        transition: opacity var(--m3-effects-default);
-      }
-      .bento-art-wash.paused { opacity: 0.12; }
-      .bento-inner {
-        position: relative;
-        z-index: 1;
-        width: 100%;
-        height: 100%;
-        aspect-ratio: 1 / 1;
-        padding: clamp(10px, 7cqi, 16px);
-        display: flex;
-        flex-direction: column;
-        justify-content: space-between;
-        gap: clamp(6px, 3.5cqi, 10px);
-        box-sizing: border-box;
-      }
-      .bento-header {
-        display: flex;
-        align-items: center;
-        gap: clamp(6px, 4cqi, 10px);
-        min-width: 0;
-      }
-      .bento-room-icon {
-        position: relative;
-        width: clamp(28px, 19cqi, 38px);
-        height: clamp(28px, 19cqi, 38px);
-        border-radius: 10px;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        flex-shrink: 0;
-        background: color-mix(in srgb, var(--m3-on-surface) 8%, transparent);
-        color: var(--m3-on-surface-variant);
-        --mdc-icon-size: clamp(16px, 10.5cqi, 21px);
-        transition: border-radius var(--m3-spatial-fast), background var(--m3-effects-default), color var(--m3-effects-default);
-      }
-      .bento-room-icon.lit {
-        border-radius: var(--m3-radius-full);
-        background: color-mix(in srgb, var(--m3-light-amber) 20%, transparent);
-        color: var(--m3-light-amber);
-      }
-      .bento-room-icon.alert {
-        border-radius: var(--m3-radius-full);
-        background: color-mix(in srgb, var(--m3-danger) 20%, transparent);
-        color: var(--m3-danger);
-      }
-      .bento-occ-dot {
-        position: absolute;
-        right: -2px;
-        bottom: -2px;
-        width: clamp(8px, 5cqi, 11px);
-        height: clamp(8px, 5cqi, 11px);
-        border-radius: var(--m3-radius-full);
-        border: 2px solid var(--m3-surface-low);
-        background: var(--m3-on-surface-variant);
-        opacity: 0.45;
-        transition: background var(--m3-effects-fast), opacity var(--m3-effects-fast), box-shadow var(--m3-effects-fast);
-      }
-      .bento-occ-dot.on {
-        background: var(--m3-good);
-        opacity: 1;
-        box-shadow: 0 0 6px color-mix(in srgb, var(--m3-good) 75%, transparent);
-      }
-      .bento-title-col { min-width: 0; flex: 1; }
-      .bento-room-name {
-        font-family: var(--ha-font-family-heading, var(--font-family, inherit));
-        font-size: clamp(12.5px, 8cqi, 17px);
-        font-weight: 700;
-        line-height: 1.15;
-        color: var(--m3-on-surface);
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
-      .bento-counts {
-        font-size: clamp(10px, 5cqi, 11.5px);
-        font-weight: 600;
-        color: var(--m3-on-surface-variant);
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
-      .bento-hero {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: clamp(6px, 4cqi, 10px);
-        min-width: 0;
-        margin: auto 0;
-      }
-      .bento-hero-left {
-        display: flex;
-        flex-direction: column;
-        gap: clamp(2px, 1.5cqi, 4px);
-        min-width: 0;
-        flex: 1;
-      }
-      .bento-hero-val {
-        font-size: clamp(21px, 16.5cqi, 36px);
-        font-weight: 800;
-        line-height: 1.05;
-        letter-spacing: -0.03em;
-        font-variant-numeric: tabular-nums;
-        color: var(--m3-on-surface);
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
-      .bento-hero-val.lit { color: var(--m3-light-amber); }
-      .bento-hero-val.occ { color: var(--m3-primary); }
-      .bento-hero-sub {
-        font-size: clamp(10px, 5.8cqi, 12.5px);
-        font-weight: 600;
-        color: var(--m3-on-surface-variant);
-        font-variant-numeric: tabular-nums;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        min-height: 1.15em;
-      }
-      .bento-sub-truncate {
-        display: block;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      .bento-alert-txt { font-weight: 700; }
-      .bento-alert-txt.warn { color: var(--m3-warn); }
-      .bento-alert-txt.danger { color: var(--m3-danger); }
-
-      .bento-art-hero {
-        position: relative;
-        width: clamp(40px, 27cqi, 58px);
-        height: clamp(40px, 27cqi, 58px);
-        border-radius: clamp(10px, 6.5cqi, 14px);
-        overflow: hidden;
-        border: 1px solid color-mix(in srgb, var(--m3-primary) 45%, transparent);
-        padding: 0;
-        flex-shrink: 0;
-        cursor: pointer;
-        background: var(--m3-surface-high);
-        box-shadow: var(--md-sys-elevation-level1, 0 3px 10px rgba(0, 0, 0, 0.22));
-        transition: transform var(--m3-spatial-fast), border-color var(--m3-effects-fast);
-      }
-      .bento-art-hero:active { transform: scale(0.93); }
-      .bento-art-img { width: 100%; height: 100%; object-fit: cover; display: block; }
-      .bento-art-fallback {
-        width: 100%;
-        height: 100%;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        color: #fff;
-        font-size: clamp(10px, 5.5cqi, 12px);
-        font-weight: 800;
-        background: linear-gradient(135deg, var(--m3-primary), #6366f1);
-      }
-      .bento-art-fallback.tv { background: linear-gradient(135deg, #e11d48, #334155); }
-      .bento-art-overlay {
-        position: absolute;
-        inset: 0;
-        background: rgba(0, 0, 0, 0.34);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        color: #fff;
-        --mdc-icon-size: clamp(16px, 11cqi, 22px);
-        transition: background var(--m3-effects-fast);
-      }
-      .bento-art-hero:hover .bento-art-overlay { background: rgba(0, 0, 0, 0.5); }
-
-      .bento-dock {
-        display: flex;
-        gap: 2px;
-        width: 100%;
-        min-width: 0;
-      }
-      .bento-dock-btn {
-        position: relative;
-        overflow: hidden;
-        flex: 1 1 0;
-        min-width: 0;
-        height: clamp(30px, 19cqi, 38px);
-        padding: 0 clamp(6px, 3.8cqi, 10px);
-        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 48%, transparent);
-        background: var(--m3-surface-highest);
-        color: var(--m3-on-surface-variant);
-        font-family: inherit;
-        font-size: clamp(10px, 5.8cqi, 12px);
-        font-weight: 700;
-        font-variant-numeric: tabular-nums;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: clamp(3px, 2cqi, 5px);
-        cursor: pointer;
-        --mdc-icon-size: clamp(13px, 8cqi, 16px);
-        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast), background var(--m3-effects-fast), color var(--m3-effects-fast), border-color var(--m3-effects-fast);
-      }
-      .bento-dock-btn:active { transform: scale(0.95); }
-      .bento-dock-btn.left { border-radius: var(--m3-radius-full) 8px 8px var(--m3-radius-full); }
-      .bento-dock-btn.right { border-radius: 8px var(--m3-radius-full) var(--m3-radius-full) 8px; }
-      .bento-dock-btn.solo { border-radius: var(--m3-radius-full); }
-      .bento-dock-btn.lit {
-        border-radius: var(--m3-radius-full);
-        background: color-mix(in srgb, var(--m3-light-amber) 22%, var(--m3-surface));
-        border-color: color-mix(in srgb, var(--m3-light-amber) 52%, transparent);
-        color: var(--m3-light-amber);
-      }
-      .bento-dock-btn.playing {
-        border-radius: var(--m3-radius-full);
-        background: var(--m3-primary-container);
-        border-color: color-mix(in srgb, var(--m3-primary) 50%, transparent);
-        color: var(--m3-on-primary-container);
-      }
-      .bento-dock-btn.good {
-        border-radius: var(--m3-radius-full);
-        background: color-mix(in srgb, var(--m3-good) 20%, var(--m3-surface));
-        border-color: color-mix(in srgb, var(--m3-good) 48%, transparent);
-        color: var(--m3-good);
-      }
-      .bento-dock-btn.warn {
-        border-radius: var(--m3-radius-full);
-        background: color-mix(in srgb, var(--m3-warn) 20%, var(--m3-surface));
-        border-color: color-mix(in srgb, var(--m3-warn) 48%, transparent);
-        color: var(--m3-warn);
-      }
-      .bento-dock-btn.danger {
-        border-radius: var(--m3-radius-full);
-        background: color-mix(in srgb, var(--m3-danger) 20%, var(--m3-surface));
-        border-color: color-mix(in srgb, var(--m3-danger) 55%, transparent);
-        color: var(--m3-danger);
-      }
-      .bento-dock-thumb {
-        width: clamp(16px, 11cqi, 22px);
-        height: clamp(16px, 11cqi, 22px);
-        border-radius: var(--m3-radius-full);
-        object-fit: cover;
-        flex-shrink: 0;
-      }
-      .bento-dock-label {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        min-width: 0;
-      }
-      .bento-dock-bar {
-        position: absolute;
-        left: 0;
-        bottom: 0;
-        height: 2.5px;
-        background: var(--m3-light-amber);
-        opacity: 0.85;
-        pointer-events: none;
       }
       .compact-header {
         display: flex;
@@ -2815,7 +2176,6 @@ class PassableRoomCard extends LitElement {
         --mdc-icon-size: 18px;
         transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast), background var(--m3-effects-fast), border-color var(--m3-effects-fast);
       }
-      .m3-circle-btn.sm { width: 32px; height: 32px; --mdc-icon-size: 16px; }
       .m3-circle-btn:hover {
         border-color: var(--m3-primary);
         background: color-mix(in srgb, var(--m3-primary) 12%, var(--m3-surface-highest));
@@ -2913,14 +2273,8 @@ class PassableRoomCard extends LitElement {
         border-start-end-radius: var(--m3-radius-full);
         border-end-end-radius: var(--m3-radius-full);
       }
-      .m3-seg-tab:hover {
-        color: var(--m3-on-surface);
-        background: var(--m3-state-hover);
-      }
-      .m3-seg-tab:active {
-        border-radius: 10px;
-        transform: scale(0.96);
-      }
+      .m3-seg-tab:hover { color: var(--m3-on-surface); background: var(--m3-state-hover); }
+      .m3-seg-tab:active { border-radius: 10px; transform: scale(0.96); }
       .m3-seg-tab.active-tab {
         border-radius: var(--m3-radius-full);
         background: var(--m3-secondary-container);
@@ -2960,43 +2314,35 @@ class PassableRoomCard extends LitElement {
 
       .card-content { padding: 14px; container-type: inline-size; }
       .card-content.no-header { padding: 12px; }
-      .expanded-body { display: flex; flex-direction: column; gap: 12px; min-width: 0; width: 100%; max-width: 100%; box-sizing: border-box; }
+      .expanded-body { display: flex; flex-direction: column; gap: 12px; }
 
       .m3-tile {
         background: var(--m3-surface);
         border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 50%, transparent);
         border-radius: var(--m3-radius-inner);
         padding: 12px 14px;
-        min-width: 0;
-        max-width: 100%;
-        box-sizing: border-box;
         transition: background var(--m3-effects-default), border-color var(--m3-effects-fast);
       }
       .m3-tile.lights-active {
         background: color-mix(in srgb, var(--m3-light-amber) 9%, var(--m3-surface));
         border-color: color-mix(in srgb, var(--m3-light-amber) 35%, transparent);
       }
-      .m3-tile.media-active {
-        background: color-mix(in srgb, var(--m3-primary) 9%, var(--m3-surface));
-        border-color: color-mix(in srgb, var(--m3-primary) 35%, transparent);
-      }
 
       .env-strip { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
-      .env-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 12px; flex: 1; width: 100%; align-items: center; }
-      .env-item { display: flex; align-items: center; justify-content: center; gap: 8px; }
+      .env-metrics { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
+      .env-item { display: flex; align-items: center; gap: 8px; }
       .env-icon { --mdc-icon-size: 20px; }
       .env-icon.info { color: var(--m3-info); }
       .env-icon.amber { color: var(--m3-light-amber); }
       .env-label { font-size: 12px; color: var(--m3-on-surface-variant); font-weight: 600; }
       .env-val { font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; }
 
-      .expanded-grid { display: grid; gap: 12px; align-items: stretch; min-width: 0; width: 100%; max-width: 100%; }
+      .expanded-grid { display: grid; gap: 12px; align-items: start; }
       .expanded-grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .expanded-grid.cols-1 { grid-template-columns: minmax(0, 1fr); }
-      @container (max-width: 560px) { .expanded-grid.cols-2 { grid-template-columns: minmax(0, 1fr); } }
-      @media (max-width: 600px) { .expanded-grid.cols-2 { grid-template-columns: minmax(0, 1fr); } }
+      .expanded-grid.cols-1 { grid-template-columns: 1fr; }
+      @container (max-width: 560px) { .expanded-grid.cols-2 { grid-template-columns: 1fr; } }
 
-      .lights-tile, .media-tile, .locks-tile { display: flex; flex-direction: column; gap: 12px; height: 100%; box-sizing: border-box; }
+      .lights-tile, .locks-tile { display: flex; flex-direction: column; gap: 12px; }
       .tile-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
       .tile-title-row { display: flex; align-items: center; gap: 8px; }
       .tile-icon { --mdc-icon-size: 20px; color: var(--m3-on-surface-variant); }
@@ -3005,30 +2351,97 @@ class PassableRoomCard extends LitElement {
       .tile-heading { font-size: 14px; font-weight: 700; color: var(--m3-on-surface); }
       .tile-heading.excluded { text-decoration: line-through; opacity: 0.6; }
 
-      .light-controls-header { display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 8px; }
-      .lights-quick-list { display: flex; flex-direction: column; gap: 6px; width: 100%; }
-      .light-quick-row {
-        width: 100%;
-        justify-content: space-between;
-        text-align: left;
-        padding: 7px 12px;
-        min-height: 36px;
-        box-sizing: border-box;
+      .light-controls-header { display: flex; align-items: center; gap: 6px; }
+
+      /* PASSABLE-LIGHTING-CARD INDIVIDUAL LIGHT ROWS (Exact match) */
+      .individual-lights { display: flex; flex-direction: column; gap: 8px; }
+      .light-item-row {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 8px 10px;
+        border-radius: var(--m3-radius-md);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 55%, transparent);
+        background: var(--m3-surface);
+        transition: background var(--m3-effects-fast), border-color var(--m3-effects-fast);
       }
-      .light-quick-name {
+      .light-item-row.lit {
+        border-color: color-mix(in srgb, var(--m3-light-amber) 38%, transparent);
+        background: color-mix(in srgb, var(--m3-light-amber) 12%, var(--m3-surface));
+      }
+      .light-item-main {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        width: 100%;
+      }
+      .light-item-left {
+        display: flex;
+        align-items: center;
+        gap: 8px;
         min-width: 0;
         flex: 1;
+      }
+      .bulb-toggle-btn {
+        position: relative;
+        overflow: hidden;
+        width: 34px;
+        height: 34px;
+        border-radius: var(--m3-radius-full);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 65%, transparent);
+        background: var(--m3-surface-high);
+        color: var(--m3-on-surface-variant);
+        cursor: pointer;
+        --mdc-icon-size: 18px;
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast), background var(--m3-effects-fast), border-color var(--m3-effects-fast), color var(--m3-effects-fast);
+      }
+      .bulb-toggle-btn:hover { background: var(--m3-surface-highest); color: var(--m3-on-surface); }
+      .bulb-toggle-btn:active { border-radius: var(--m3-radius-sm); transform: scale(0.9); }
+      .bulb-toggle-btn.lit {
+        background: var(--m3-light-amber);
+        border-color: var(--m3-light-amber);
+        color: #ffffff;
+      }
+      .light-item-text { min-width: 0; flex: 1; }
+      .light-name-btn {
+        background: none;
+        border: none;
+        padding: 0;
+        font-family: inherit;
+        font-size: 12.5px;
+        font-weight: 600;
+        color: var(--m3-on-surface-variant);
+        cursor: pointer;
+        text-align: left;
+        white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
-        white-space: nowrap;
+        max-width: 100%;
+        display: block;
       }
-      .light-quick-state {
+      .light-name-btn.lit { color: var(--m3-on-surface); }
+      .light-name-btn:hover { text-decoration: underline; }
+      .light-item-sub {
+        font-size: 12px;
+        color: var(--m3-on-surface-variant);
+        opacity: 0.85;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .light-item-right {
+        display: flex;
+        align-items: center;
+        gap: 8px;
         flex-shrink: 0;
-        font-variant-numeric: tabular-nums;
-        opacity: 0.9;
       }
 
-      /* M3 EXPRESSIVE SLIDER TRACK (Exact match to passable-lighting-card.js) */
+      /* M3 EXPRESSIVE SLIDER TRACK */
       .slider-row { display: flex; align-items: center; gap: 10px; }
       .slider-label { font-size: 12px; font-weight: 600; color: var(--m3-on-surface-variant); width: 48px; flex-shrink: 0; }
       .slider-label.wide { width: 92px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -3037,7 +2450,7 @@ class PassableRoomCard extends LitElement {
         font-weight: 700;
         font-variant-numeric: tabular-nums;
         color: var(--m3-on-surface-variant);
-        width: 40px;
+        width: 38px;
         text-align: right;
         flex-shrink: 0;
       }
@@ -3054,6 +2467,13 @@ class PassableRoomCard extends LitElement {
         display: flex;
         align-items: center;
       }
+      .slider-track.small-light {
+        width: 88px;
+        flex: none;
+      }
+      .slider-track.vol-track {
+        background: var(--mp-track-bg, var(--md-sys-color-secondary-container, var(--m3-surface-highest)));
+      }
       .slider-track::after {
         content: "";
         position: absolute;
@@ -3067,6 +2487,20 @@ class PassableRoomCard extends LitElement {
         pointer-events: none;
         z-index: 1;
       }
+      .slider-track.vol-track::after { display: none; }
+      .vol-sign {
+        position: absolute;
+        top: 50%;
+        transform: translateY(-50%);
+        font-size: 12px;
+        font-weight: 800;
+        pointer-events: none;
+        z-index: 2;
+        opacity: 0.75;
+      }
+      .vol-sign.left { left: 7px; color: var(--mp-on-bg, var(--m3-on-surface)); }
+      .vol-sign.right { right: 7px; color: var(--mp-accent, var(--m3-primary)); }
+
       .slider-fill {
         height: 100%;
         border-radius: 8px 2px 2px 8px;
@@ -3077,8 +2511,8 @@ class PassableRoomCard extends LitElement {
       .slider-fill.master {
         background: linear-gradient(90deg, var(--m3-light-amber), color-mix(in srgb, var(--m3-light-amber) 75%, #fff));
       }
-      .slider-fill.primary {
-        background: var(--m3-primary);
+      .slider-fill.mp {
+        background: var(--mp-accent, var(--m3-primary));
       }
       .dimmer-range {
         position: absolute;
@@ -3090,7 +2524,7 @@ class PassableRoomCard extends LitElement {
         appearance: none;
         background: transparent;
         cursor: pointer;
-        z-index: 2;
+        z-index: 3;
       }
       .dimmer-range::-webkit-slider-thumb {
         -webkit-appearance: none;
@@ -3103,13 +2537,11 @@ class PassableRoomCard extends LitElement {
         box-shadow: 0 0 0 3px var(--m3-surface-low);
         transition: width var(--m3-effects-fast), height var(--m3-effects-fast);
       }
-      .dimmer-range.primary::-webkit-slider-thumb {
-        background: var(--m3-primary);
+      .dimmer-range.mp::-webkit-slider-thumb {
+        background: var(--mp-accent, var(--m3-primary));
+        box-shadow: 0 0 0 3px var(--mp-bg, var(--m3-surface-low));
       }
-      .dimmer-range:active::-webkit-slider-thumb {
-        width: 2px;
-        height: 30px;
-      }
+      .dimmer-range:active::-webkit-slider-thumb { width: 2px; height: 30px; }
       .dimmer-range::-moz-range-thumb {
         width: 4px;
         height: 26px;
@@ -3118,113 +2550,266 @@ class PassableRoomCard extends LitElement {
         border: none;
         box-shadow: 0 0 0 3px var(--m3-surface-low);
       }
-      .dimmer-range.primary::-moz-range-thumb {
-        background: var(--m3-primary);
+      .dimmer-range.mp::-moz-range-thumb {
+        background: var(--mp-accent, var(--m3-primary));
+        box-shadow: 0 0 0 3px var(--mp-bg, var(--m3-surface-low));
       }
-      .dimmer-range:active::-moz-range-thumb {
-        width: 2px;
-        height: 30px;
-      }
+      .dimmer-range:active::-moz-range-thumb { width: 2px; height: 30px; }
 
-      .individual-lights { display: flex; flex-direction: column; gap: 10px; }
-      .ind-light-row { display: flex; align-items: center; gap: 10px; }
-      .ind-name { width: 124px; justify-content: flex-start; flex-shrink: 0; }
-
-      /* MEDIA TILE */
-      .media-switcher-tabs {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        width: 100%;
-        min-width: 0;
-        max-width: 100%;
-        box-sizing: border-box;
-        gap: 2px;
-      }
-      .media-switcher-tabs .m3-seg-tab {
-        min-width: 0;
-        min-height: 34px;
-        padding: 6px 10px;
-      }
-      .media-tab-label {
-        display: block;
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      .media-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-      .media-info { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
-      .media-text { min-width: 0; flex: 1; }
-      .media-title { font-size: 14px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .media-sub { font-size: 12px; color: var(--m3-on-surface-variant); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .media-actions-row {
+      /* PASSABLE-MULTI-MEDIA-PLAYER CARD STYLING */
+      .media-tile {
         display: flex;
         flex-direction: column;
-        align-items: stretch;
-        gap: 10px;
-        width: 100%;
+        gap: 12px;
+        padding: 14px;
       }
-      .media-transport { display: flex; align-items: center; justify-content: center; gap: 12px; width: 100%; }
-      .media-extras {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+      .mp-top-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
         gap: 8px;
-        width: 100%;
       }
-      .media-extras .m3-pill {
+      .mp-player-id {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 14px;
+        font-weight: 600;
+        min-width: 0;
+        --mdc-icon-size: 18px;
+      }
+      .mp-player-id span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .mp-art-frame {
         width: 100%;
+        max-width: 210px;
+        aspect-ratio: 1 / 1;
+        margin: 0 auto;
+        border-radius: var(--m3-radius-lg);
+        overflow: hidden;
+        background: color-mix(in srgb, var(--m3-on-surface) 14%, transparent);
+        box-shadow: var(--md-sys-elevation-level2, 0 4px 12px rgba(0, 0, 0, 0.2));
+      }
+      .mp-art-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+      .mp-art-placeholder {
+        width: 100%;
+        height: 100%;
+        display: flex;
+        align-items: center;
         justify-content: center;
-        min-height: 34px;
-        box-sizing: border-box;
+        color: var(--m3-on-surface-variant);
+        --mdc-icon-size: 52px;
       }
-      .m3-select-wrap {
+
+      .mp-meta-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .mp-meta-center {
+        flex: 1;
+        min-width: 0;
+        text-align: center;
+      }
+      .mp-title {
+        font-size: 15px;
+        font-weight: 700;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .mp-subtitle {
+        font-size: 12px;
+        opacity: 0.78;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        margin-top: 2px;
+      }
+
+      /* WAVY / STRAIGHT ELAPSED PROGRESS BAR */
+      .mp-progress-wrap { display: flex; flex-direction: column; gap: 4px; }
+      .progress-hit-area {
         position: relative;
+        width: 100%;
+        padding: 8px 0;
+        margin: -8px 0;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        min-height: 24px;
+      }
+      .progress-root {
+        position: relative;
+        height: 12px;
         width: 100%;
         display: flex;
         align-items: center;
       }
-      .m3-select-icon {
+      .inactive-track {
         position: absolute;
-        left: 11px;
+        right: 0;
         top: 50%;
         transform: translateY(-50%);
-        --mdc-icon-size: 16px;
-        color: var(--m3-on-surface-variant);
+        height: 4px;
+        border-radius: 2px;
+        background: var(--mp-track-bg, var(--md-sys-color-secondary-container, var(--m3-surface-highest)));
         pointer-events: none;
       }
-      .m3-select-chevron {
+      .active-straight {
         position: absolute;
-        right: 10px;
+        left: 0;
         top: 50%;
         transform: translateY(-50%);
-        --mdc-icon-size: 18px;
-        color: var(--m3-on-surface-variant);
+        height: 4px;
+        border-radius: 2px;
+        background: var(--mp-accent, var(--m3-primary));
         pointer-events: none;
       }
-      .media-source-select {
-        width: 100%;
-        min-height: 36px;
-        padding: 6px 34px 6px 12px;
-        -webkit-appearance: none;
-        appearance: none;
-        border-radius: var(--m3-radius-md);
-        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 55%, transparent);
-        background: var(--m3-surface-high);
-        color: var(--m3-on-surface);
+      .active-wave-clip {
+        position: absolute;
+        left: 0;
+        top: 50%;
+        transform: translateY(-50%);
+        height: 12px;
+        overflow: hidden;
+        pointer-events: none;
+      }
+      .active-wave-svg { display: block; width: 100%; height: 12px; }
+      @keyframes wave-scroll {
+        0% { transform: translateX(0); }
+        100% { transform: translateX(-20px); }
+      }
+      .active-wave-rect { animation: wave-scroll 0.9s linear infinite; }
+      .progress-thumb {
+        position: absolute;
+        top: 50%;
+        width: 4px;
+        height: 16px;
+        border-radius: 9999px;
+        background: var(--mp-accent, var(--m3-primary));
+        transform: translate(-50%, -50%);
+        pointer-events: none;
+        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+        z-index: 2;
+      }
+      .progress-stop-dot {
+        position: absolute;
+        right: 0;
+        top: 50%;
+        transform: translateY(-50%);
+        width: 4px;
+        height: 4px;
+        border-radius: 50%;
+        background: var(--mp-accent, var(--m3-primary));
+        pointer-events: none;
+      }
+      .progress-times {
+        display: flex;
+        justify-content: space-between;
+        font-size: 12px;
+        opacity: 0.78;
+        font-variant-numeric: tabular-nums;
+      }
+
+      /* 5-BUTTON TRANSPORT ROW WITH 60px HERO PLAY/PAUSE */
+      .mp-transport-row {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+      }
+      .mp-icon-btn {
+        position: relative;
+        overflow: hidden;
+        width: 36px;
+        height: 36px;
+        border-radius: var(--m3-radius-full);
+        border: none;
+        background: transparent;
+        color: inherit;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        --mdc-icon-size: 20px;
+        transition: background var(--m3-effects-fast), transform var(--m3-spatial-fast);
+      }
+      .mp-icon-btn.lg { width: 42px; height: 42px; --mdc-icon-size: 26px; }
+      .mp-icon-btn.accent { color: var(--mp-accent, var(--m3-primary)); }
+      .mp-icon-btn.muted-icon { opacity: 0.45; }
+      .mp-icon-btn:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
+      .mp-icon-btn:active { transform: scale(0.9); }
+
+      .play-hero-btn {
+        position: relative;
+        overflow: hidden;
+        width: 60px;
+        height: 60px;
+        border-radius: var(--m3-radius-full);
+        border: none;
+        background: var(--mp-on-bg, var(--m3-on-surface));
+        color: var(--mp-bg, var(--m3-surface-low));
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        --mdc-icon-size: 32px;
+        box-shadow: var(--md-sys-elevation-level2, 0 4px 12px rgba(0, 0, 0, 0.24));
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast);
+      }
+      .play-hero-btn:active { border-radius: 18px; transform: scale(0.94); }
+
+      .mp-vol-row { display: flex; align-items: center; gap: 10px; }
+      .mp-bottom-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        padding-top: 6px;
+        border-top: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+      }
+      .mp-util-btn {
+        position: relative;
+        overflow: hidden;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        min-height: 30px;
+        padding: 4px 10px;
+        border-radius: var(--m3-radius-full);
+        border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+        background: transparent;
+        color: inherit;
         font-family: inherit;
-        font-size: 12.5px;
+        font-size: 12px;
         font-weight: 600;
         cursor: pointer;
-        box-sizing: border-box;
+        --mdc-icon-size: 16px;
       }
-      .media-source-select.with-leading-icon {
-        padding-left: 34px;
+      .mp-util-btn.active {
+        background: color-mix(in srgb, var(--mp-accent, var(--m3-primary)) 22%, transparent);
+        border-color: var(--mp-accent, var(--m3-primary));
+        color: var(--mp-accent, var(--m3-primary));
       }
-      .media-vol-row { margin-top: auto; }
+
+      .media-source-select {
+        min-height: 30px;
+        padding: 2px 10px;
+        border-radius: var(--m3-radius-full);
+        border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+        background: color-mix(in srgb, currentColor 8%, transparent);
+        color: inherit;
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+      }
       .flex-1 { flex: 1; }
 
       .speaker-settings-tray {
-        border-top: 1px solid var(--m3-outline-variant);
+        border-top: 1px solid color-mix(in srgb, currentColor 16%, transparent);
         padding-top: 10px;
         display: flex;
         flex-direction: column;
@@ -3235,13 +2820,13 @@ class PassableRoomCard extends LitElement {
         font-weight: 700;
         text-transform: uppercase;
         letter-spacing: 0.04em;
-        color: var(--m3-on-surface-variant);
+        opacity: 0.78;
       }
       .select-row { display: flex; align-items: center; gap: 10px; }
 
       .media-thumb {
-        width: 48px;
-        height: 48px;
+        width: 44px;
+        height: 44px;
         border-radius: var(--m3-radius-md);
         object-fit: cover;
         flex-shrink: 0;
@@ -3259,19 +2844,15 @@ class PassableRoomCard extends LitElement {
         color: #fff;
         font-size: 11px;
         font-weight: 800;
-        letter-spacing: 0.03em;
         background: linear-gradient(135deg, var(--m3-primary), #6366f1);
       }
-      .media-thumb.badge.tv {
-        background: linear-gradient(135deg, #e11d48, #334155);
-      }
+      .media-thumb.badge.tv { background: linear-gradient(135deg, #e11d48, #334155); }
 
       .locks-list { display: flex; flex-direction: column; gap: 10px; }
       .lock-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
       .status-footer-tile { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
-      .status-footer-tile .chip-wrap { justify-content: flex-end; }
 
-      /* M3 EXPRESSIVE POPUP OVERLAY & SHEET (Exact match to passable-safety-card.js) */
+      /* M3 EXPRESSIVE POPUP OVERLAY & SHEET */
       @keyframes ha-popup-backdrop-fade-in { from { opacity: 0; } to { opacity: 1; } }
       @keyframes ha-popup-backdrop-fade-out { from { opacity: 1; } to { opacity: 0; } }
       @keyframes ha-popup-dialog-in {
@@ -3306,16 +2887,14 @@ class PassableRoomCard extends LitElement {
         z-index: 9999;
         animation: ha-popup-backdrop-fade-in var(--m3-effects-default) forwards;
       }
-      .popup-overlay.closing {
-        animation: ha-popup-backdrop-fade-out var(--m3-effects-fast) forwards;
-      }
+      .popup-overlay.closing { animation: ha-popup-backdrop-fade-out var(--m3-effects-fast) forwards; }
       .popup-content {
         background-color: var(--ha-dialog-surface-background, var(--m3-surface-high));
         color: var(--m3-on-surface);
         border: none;
         border-radius: var(--ha-dialog-border-radius, var(--m3-radius-card));
         width: 100%;
-        max-width: 620px;
+        max-width: 680px;
         max-height: 90vh;
         padding: 16px 18px 20px;
         display: flex;
@@ -3323,13 +2902,10 @@ class PassableRoomCard extends LitElement {
         gap: 10px;
         box-shadow: var(--md-sys-elevation-level3, 0 16px 40px rgba(0, 0, 0, 0.35));
         box-sizing: border-box;
-        overflow-x: hidden;
         overscroll-behavior: contain;
         animation: ha-popup-dialog-in var(--m3-spatial-default) forwards;
       }
-      .popup-content.closing {
-        animation: ha-popup-dialog-out var(--m3-effects-fast) forwards;
-      }
+      .popup-content.closing { animation: ha-popup-dialog-out var(--m3-effects-fast) forwards; }
       .drag-handle { display: none; }
 
       .popup-header {
@@ -3341,13 +2917,7 @@ class PassableRoomCard extends LitElement {
         border-bottom: 1px solid var(--m3-outline-variant);
         flex-shrink: 0;
       }
-      .popup-header-left {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        min-width: 0;
-        flex: 1;
-      }
+      .popup-header-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
       .popup-badge-icon {
         width: 36px;
         height: 36px;
@@ -3374,11 +2944,7 @@ class PassableRoomCard extends LitElement {
         overflow: hidden;
         text-overflow: ellipsis;
       }
-      .popup-header-sub {
-        font-size: 12px;
-        color: var(--m3-on-surface-variant);
-        font-variant-numeric: tabular-nums;
-      }
+      .popup-header-sub { font-size: 12px; color: var(--m3-on-surface-variant); font-variant-numeric: tabular-nums; }
 
       .close-button {
         position: relative;
@@ -3397,18 +2963,10 @@ class PassableRoomCard extends LitElement {
         flex-shrink: 0;
         transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast), background var(--m3-effects-fast), color var(--m3-effects-fast);
       }
-      .close-button:hover {
-        background-color: var(--m3-state-hover);
-        color: var(--m3-on-surface);
-      }
-      .close-button:active {
-        background-color: var(--m3-state-press);
-        border-radius: var(--m3-radius-md);
-        transform: scale(0.92);
-      }
+      .close-button:hover { background-color: var(--m3-state-hover); color: var(--m3-on-surface); }
+      .close-button:active { background-color: var(--m3-state-press); border-radius: var(--m3-radius-md); transform: scale(0.92); }
       .close-button ha-icon { --mdc-icon-size: 20px; }
 
-      /* M3 EXPRESSIVE POPUP TABS (Exact match to passable-safety-card.js) */
       .popup-tabs {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -3444,23 +3002,11 @@ class PassableRoomCard extends LitElement {
         box-sizing: border-box;
         transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast), background var(--m3-effects-fast), color var(--m3-effects-fast), border-color var(--m3-effects-fast);
       }
-      .popup-tab:first-child {
-        border-start-start-radius: var(--m3-radius-full);
-        border-end-start-radius: var(--m3-radius-full);
-      }
-      .popup-tab:last-child {
-        border-start-end-radius: var(--m3-radius-full);
-        border-end-end-radius: var(--m3-radius-full);
-      }
+      .popup-tab:first-child { border-start-start-radius: var(--m3-radius-full); border-end-start-radius: var(--m3-radius-full); }
+      .popup-tab:last-child { border-start-end-radius: var(--m3-radius-full); border-end-end-radius: var(--m3-radius-full); }
       .popup-tab ha-icon { --mdc-icon-size: 16px; flex-shrink: 0; }
-      .popup-tab:hover {
-        color: var(--m3-on-surface);
-        background: var(--m3-state-hover);
-      }
-      .popup-tab:active {
-        border-radius: 10px;
-        transform: scale(0.96);
-      }
+      .popup-tab:hover { color: var(--m3-on-surface); background: var(--m3-state-hover); }
+      .popup-tab:active { border-radius: 10px; transform: scale(0.96); }
       .popup-tab.active-tab {
         border-radius: var(--m3-radius-full);
         background: var(--m3-secondary-container);
@@ -3473,18 +3019,13 @@ class PassableRoomCard extends LitElement {
 
       .modal-scroll-area {
         overflow-y: auto;
-        overflow-x: hidden;
         overscroll-behavior: contain;
         -webkit-overflow-scrolling: touch;
         touch-action: pan-y;
-        max-height: 64vh;
+        max-height: 68vh;
         display: flex;
         flex-direction: column;
         gap: 10px;
-        min-width: 0;
-        width: 100%;
-        max-width: 100%;
-        box-sizing: border-box;
         padding-right: 3px;
         container-type: inline-size;
       }
@@ -3497,7 +3038,6 @@ class PassableRoomCard extends LitElement {
       .discovery-list { display: flex; flex-direction: column; gap: 8px; }
       .discovery-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; }
 
-      /* Toast */
       .toast {
         position: fixed;
         bottom: max(18px, env(safe-area-inset-bottom, 18px));
@@ -3522,10 +3062,7 @@ class PassableRoomCard extends LitElement {
       .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
       @media (max-width: 768px) {
-        .popup-overlay {
-          align-items: flex-end;
-          padding: 0;
-        }
+        .popup-overlay { align-items: flex-end; padding: 0; }
         .popup-content {
           width: 100%;
           max-width: 100%;
@@ -3533,9 +3070,7 @@ class PassableRoomCard extends LitElement {
           padding-bottom: max(24px, env(safe-area-inset-bottom, 24px));
           animation: ha-popup-sheet-in var(--m3-spatial-default) forwards;
         }
-        .popup-content.closing {
-          animation: ha-popup-sheet-out var(--m3-effects-fast) forwards;
-        }
+        .popup-content.closing { animation: ha-popup-sheet-out var(--m3-effects-fast) forwards; }
         .drag-handle {
           display: block;
           width: 36px;
@@ -3625,8 +3160,7 @@ class PassableRoomCardEditor extends LitElement {
               <div class="field-col">
                 <label class="field-label">Layout Mode</label>
                 <select class="input-select" .value=${c.layout || "compact"} .configValue=${"layout"} @change=${this._valueChanged}>
-                  <option value="square">Square Tile (Best for Mobile & Grids)</option>
-                  <option value="compact">Compact (Horizontal + Popup)</option>
+                  <option value="compact">Compact (Popup on Click)</option>
                   <option value="expanded">Expanded (Inline)</option>
                 </select>
               </div>
@@ -3638,36 +3172,6 @@ class PassableRoomCardEditor extends LitElement {
                 </select>
               </div>
             </div>
-
-            ${(c.layout || "compact") === "square"
-              ? html`
-                  <div class="grid-2">
-                    <div class="field-col">
-                      <label class="field-label">Media Display Style (Square)</label>
-                      <select class="input-select" .value=${c.square_media_style || "split"} .configValue=${"square_media_style"} @change=${this._valueChanged}>
-                        <option value="split">Center Split Artwork</option>
-                        <option value="dock">Connected Dock Art Pill</option>
-                        <option value="wash">Ambient Art Wash + Mini Dock</option>
-                      </select>
-                    </div>
-                    <div class="field-col">
-                      <label class="field-label">Controls Tap Action (Square)</label>
-                      <select class="input-select" .value=${c.square_rail_action || "toggle"} .configValue=${"square_rail_action"} @change=${this._valueChanged}>
-                        <option value="toggle">Quick Toggle (Lights / Media / Lock / Fan)</option>
-                        <option value="popup">Status Only (Open Room Popup)</option>
-                      </select>
-                    </div>
-                  </div>
-                  <div class="toggle-row">
-                    <span>Show Device & Entity Count (Square Tile)</span>
-                    <ha-switch
-                      .checked=${c.show_entity_count === true}
-                      .configValue=${"show_entity_count"}
-                      @change=${this._valueChanged}
-                    ></ha-switch>
-                  </div>
-                `
-              : ""}
 
             <div class="grid-2">
               <div class="field-col">
@@ -3697,28 +3201,12 @@ class PassableRoomCardEditor extends LitElement {
                 @change=${this._valueChanged}
               ></ha-switch>
             </div>
-            <div class="toggle-row">
-              <span>Show Auto-Discovered Entities Tab</span>
-              <ha-switch
-                .checked=${c.show_discovery_tab === true}
-                .configValue=${"show_discovery_tab"}
-                @change=${this._valueChanged}
-              ></ha-switch>
-            </div>
           </div>
         </details>
 
         <details class="section-card">
           <summary class="section-header">Entity Overrides & Filtering</summary>
           <div class="section-content">
-            <div class="toggle-row">
-              <span>Auto-Filter Indicator & Sensor LEDs</span>
-              <ha-switch
-                .checked=${c.filter_indicator_lights !== false}
-                .configValue=${"filter_indicator_lights"}
-                @change=${this._valueChanged}
-              ></ha-switch>
-            </div>
             <ha-selector
               .hass=${this.hass}
               .selector=${{ entity: { domain: "sensor", device_class: "temperature" } }}
