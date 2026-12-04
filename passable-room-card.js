@@ -8,7 +8,7 @@
  * Compact (with Expanded-in-Popup) or inline Expanded views.
  */
 
-const CARD_VERSION = "1.3.0";
+const CARD_VERSION = "1.4.0";
 
 console.info(
   `%c PASSABLE-ROOM-CARD %c v${CARD_VERSION} IS LOADED `,
@@ -114,6 +114,7 @@ class PassableRoomCard extends LitElement {
     }
     this.config = {
       layout: "compact",
+      square_media_style: "split",
       square_rail_action: "toggle",
       show_entity_count: false,
       show_header: true,
@@ -122,6 +123,9 @@ class PassableRoomCard extends LitElement {
       pinned_entities: [],
       ...config,
     };
+    this.config.square_media_style = ["split", "dock", "wash"].includes(this.config.square_media_style)
+      ? this.config.square_media_style
+      : "split";
     this.config.square_rail_action = this.config.square_rail_action === "popup" ? "popup" : "toggle";
     this.config.show_entity_count = Boolean(this.config.show_entity_count);
     this._lightMode = this.config.default_light_mode === "individual" ? "individual" : "group";
@@ -1072,70 +1076,146 @@ class PassableRoomCard extends LitElement {
     const anyLights = room.onLights.length > 0;
     const isOccupied = Boolean(room.presence?.occupied);
     const cardAlertClass = room.alertLevel === "danger" ? "state-alert" : (room.alertLevel === "warn" ? "state-warn" : "");
-    const heroTone = room.alertLevel === "danger" ? "alert" : (anyLights ? "lights-on" : (isOccupied ? "occupied" : ""));
-    const railPopupOnly = this.config?.square_rail_action === "popup";
+    const iconTone = room.alertLevel === "danger" ? "alert" : (anyLights ? "lit" : "");
+    const popupOnly = this.config?.square_rail_action === "popup";
+    const mediaStyle = this.config?.square_media_style || "split";
+    const media = room.primaryMedia;
+    const mediaActive = Boolean(media && (media.playing || media.paused));
     const primaryFan = room.fans[0] || null;
+    const unlockedLock = room.locks.find((lk) => lk.unlocked) || null;
+    const firstLock = unlockedLock || room.locks[0] || null;
 
-    let badgeVal = null;
-    let badgeTone = "";
-    if (room.hasSafetyAlert || room.openContacts.length > 0) {
-      badgeVal = room.openContacts.length || "!";
-      badgeTone = room.hasSafetyAlert ? "danger" : "warn";
+    // Zone 2 Hero Primary Readout
+    let heroVal = room.lights.length > 0 ? "All Off" : "Ready";
+    let heroTone = "";
+    if (room.temperature) {
+      heroVal = `${room.temperature.value.toFixed(1)}°`;
     } else if (anyLights) {
-      badgeVal = room.onLights.length;
-      badgeTone = "lit";
-    } else if (room.lights.length > 0) {
-      badgeVal = room.lights.length;
-      badgeTone = "neutral";
+      heroVal = `${room.avgBrightness}%`;
+      heroTone = "lit";
+    } else if (room.presence) {
+      heroVal = isOccupied ? "Occupied" : "Clear";
+      if (isOccupied) heroTone = "occ";
     }
 
-    const railItems = [];
+    // Zone 2 Sub-meta Line
+    const envMeta = [];
+    if (room.lux) envMeta.push(`${room.lux.value} ${room.lux.unit}`);
+    if (room.humidity) envMeta.push(`${room.humidity.value}%`);
+
+    let alertNote = "";
+    let alertNoteTone = "";
+    if (room.hasSafetyAlert) {
+      alertNote = "Alert";
+      alertNoteTone = "danger";
+    } else if (room.openContacts.length > 0) {
+      alertNote = `${room.openContacts.length} Open`;
+      alertNoteTone = "warn";
+    } else if (unlockedLock) {
+      alertNote = "Unlocked";
+      alertNoteTone = "warn";
+    }
+
+    const handleMediaClick = (e) => {
+      if (popupOnly) {
+        this._openModal("controls", e);
+      } else {
+        this._mediaAction(media, "media_play_pause", {}, e);
+      }
+    };
+
+    // Zone 3 Bottom Connected Action Dock (max 2 cells)
+    const dockBtns = [];
     if (room.lights.length > 0) {
-      railItems.push({
+      dockBtns.push({
         key: "lights",
-        icon: anyLights ? "mdi:lightbulb-on" : "mdi:lightbulb-outline",
         tone: anyLights ? "lit" : "",
-        title: railPopupOnly ? "Room Lights (Open Details)" : (anyLights ? "Turn Off Room Lights" : "Turn On Room Lights"),
-        onClick: (e) => railPopupOnly ? this._openModal("controls", e) : this._toggleAllLights(room, e),
+        icon: anyLights ? "mdi:lightbulb-on" : "mdi:lightbulb-outline",
+        label: anyLights ? `${room.onLights.length}/${room.lights.length}` : "Off",
+        pct: anyLights ? room.avgBrightness : 0,
+        title: popupOnly ? "Room Lights (Open Details)" : (anyLights ? "Turn Off Room Lights" : "Turn On Room Lights"),
+        onClick: (e) => (popupOnly ? this._openModal("controls", e) : this._toggleAllLights(room, e)),
       });
     }
-    if (room.primaryMedia) {
-      const m = room.primaryMedia;
-      railItems.push({
-        key: "media",
-        artworkUrl: m.artworkUrl,
-        icon: m.playing ? "mdi:pause" : (m.isTv ? "mdi:television" : "mdi:speaker"),
-        tone: m.playing ? "primary" : "",
-        title: railPopupOnly ? `${m.name} (${m.state})` : `${m.playing ? "Pause" : "Play"} ${m.name}`,
-        onClick: (e) => railPopupOnly ? this._openModal("controls", e) : this._mediaAction(m, "media_play_pause", {}, e),
-      });
-    }
-    if (room.locks.length > 0) {
-      const lk = room.locks[0];
-      railItems.push({
-        key: "lock",
-        icon: lk.locked ? "mdi:lock" : "mdi:lock-open-variant",
-        tone: lk.locked ? "good" : "warn",
-        title: railPopupOnly ? `${lk.name}: ${lk.locked ? "Locked" : "Unlocked"}` : `Toggle ${lk.name}`,
-        onClick: (e) => railPopupOnly ? this._openModal("controls", e) : this._toggleLock(lk, e),
-      });
-    }
-    if (railItems.length < 3 && primaryFan) {
-      railItems.push({
-        key: "fan",
-        icon: "mdi:fan",
-        tone: primaryFan.on ? "primary" : "",
-        title: railPopupOnly ? `${primaryFan.name}` : `Cycle ${primaryFan.name}`,
-        onClick: (e) => railPopupOnly ? this._openModal("controls", e) : this._cycleFan(primaryFan, e),
-      });
-    }
-    if (railItems.length < 3 && (room.hasSafetyAlert || room.openContacts.length > 0)) {
-      railItems.push({
+
+    if (room.hasSafetyAlert || room.openContacts.length > 0) {
+      dockBtns.push({
         key: "alert",
-        icon: room.hasSafetyAlert ? "mdi:shield-alert" : "mdi:window-open-variant",
         tone: room.hasSafetyAlert ? "danger" : "warn",
-        title: room.hasSafetyAlert ? "Safety Alert" : `${room.openContacts.length} Open`,
+        icon: room.hasSafetyAlert ? "mdi:shield-alert" : "mdi:window-open-variant",
+        label: room.hasSafetyAlert ? "Alert" : `${room.openContacts.length} Open`,
+        title: "Open Room Details",
         onClick: (e) => this._openModal("controls", e),
+      });
+    } else if (unlockedLock) {
+      dockBtns.push({
+        key: "lock",
+        tone: "warn",
+        icon: "mdi:lock-open-variant",
+        label: "Open",
+        title: popupOnly ? `${unlockedLock.name}: Unlocked` : `Lock ${unlockedLock.name}`,
+        onClick: (e) => (popupOnly ? this._openModal("controls", e) : this._toggleLock(unlockedLock, e)),
+      });
+    } else if (mediaActive) {
+      const mTone = media.playing ? "playing" : "";
+      if (mediaStyle === "dock") {
+        dockBtns.push({
+          key: "media",
+          tone: mTone,
+          flexGrow: 1.35,
+          thumbUrl: media.artworkUrl,
+          icon: media.playing ? "mdi:pause" : "mdi:play",
+          label: media.playing ? "Pause" : "Play",
+          title: popupOnly ? `${media.name} (${media.state})` : `${media.playing ? "Pause" : "Play"} ${media.name}`,
+          onClick: handleMediaClick,
+        });
+      } else if (mediaStyle === "wash") {
+        dockBtns.push({
+          key: "media",
+          tone: mTone,
+          thumbUrl: media.artworkUrl,
+          icon: media.playing ? "mdi:pause" : "mdi:play",
+          label: "",
+          title: popupOnly ? `${media.name} (${media.state})` : `${media.playing ? "Pause" : "Play"} ${media.name}`,
+          onClick: handleMediaClick,
+        });
+      } else {
+        // "split" style: artwork is in Zone 2; dock shows compact media title/app pill
+        dockBtns.push({
+          key: "media",
+          tone: mTone,
+          icon: media.playing ? "mdi:music-note" : "mdi:pause",
+          label: media.rawTitle || media.appOrChannel || media.name,
+          title: popupOnly ? `${media.name} (${media.state})` : `${media.playing ? "Pause" : "Play"} ${media.name}`,
+          onClick: handleMediaClick,
+        });
+      }
+    } else if (primaryFan) {
+      dockBtns.push({
+        key: "fan",
+        tone: primaryFan.on ? "playing" : "",
+        icon: "mdi:fan",
+        label: primaryFan.on ? `${primaryFan.percentage}%` : "Off",
+        title: popupOnly ? primaryFan.name : `Cycle ${primaryFan.name}`,
+        onClick: (e) => (popupOnly ? this._openModal("controls", e) : this._cycleFan(primaryFan, e)),
+      });
+    } else if (firstLock) {
+      dockBtns.push({
+        key: "lock",
+        tone: "good",
+        icon: "mdi:lock",
+        label: "Locked",
+        title: popupOnly ? `${firstLock.name}: Locked` : `Unlock ${firstLock.name}`,
+        onClick: (e) => (popupOnly ? this._openModal("controls", e) : this._toggleLock(firstLock, e)),
+      });
+    } else if (media) {
+      dockBtns.push({
+        key: "media",
+        tone: "",
+        icon: media.isTv ? "mdi:television" : "mdi:play",
+        label: media.appOrChannel || media.name,
+        title: popupOnly ? `${media.name} (${media.state})` : `Play ${media.name}`,
+        onClick: handleMediaClick,
       });
     }
 
@@ -1145,55 +1225,87 @@ class PassableRoomCard extends LitElement {
         @click=${(e) => this._openModal("controls", e)}
       >
         <ha-ripple></ha-ripple>
-        <div class="square-wrap">
-          <div class="square-top">
-            <div class="square-title">${room.roomName}</div>
-            ${this.config?.show_entity_count
-              ? html`<div class="square-counts">${room.deviceCount} devices · ${room.allDiscoveredIds.length} entities</div>`
-              : nothingTemplate}
-            ${room.temperature || room.humidity || room.lux
+        ${mediaStyle === "wash" && mediaActive && media.artworkUrl
+          ? html`<div class="bento-art-wash ${media.playing ? "playing" : "paused"}" style="background-image:url('${media.artworkUrl}');"></div>`
+          : nothingTemplate}
+
+        <div class="bento-inner">
+          <!-- Zone 1: Room Identity -->
+          <div class="bento-header">
+            <div class="bento-room-icon ${iconTone}">
+              <ha-icon icon="${room.roomIcon}"></ha-icon>
+              ${room.presence
+                ? html`<span class="bento-occ-dot ${isOccupied ? "on" : ""}" title="${isOccupied ? "Occupied" : "Clear"}"></span>`
+                : nothingTemplate}
+            </div>
+            <div class="bento-title-col">
+              <div class="bento-room-name">${room.roomName}</div>
+              ${this.config?.show_entity_count
+                ? html`<div class="bento-counts">${room.deviceCount} devices · ${room.allDiscoveredIds.length} entities</div>`
+                : nothingTemplate}
+            </div>
+          </div>
+
+          <!-- Zone 2: Center Hero Readout (+ Optional Split Cover Art) -->
+          <div class="bento-hero">
+            <div class="bento-hero-left">
+              <div class="bento-hero-val ${heroTone}">${heroVal}</div>
+              <div class="bento-hero-sub">
+                ${mediaStyle === "wash" && mediaActive
+                  ? html`<span class="bento-sub-truncate">♪ ${media.title}</span>`
+                  : html`
+                      ${envMeta.length > 0 ? html`<span>${envMeta.join(" · ")}</span>` : nothingTemplate}
+                      ${alertNote
+                        ? html`<span class="bento-alert-txt ${alertNoteTone}">${envMeta.length > 0 ? " · " : ""}${alertNote}</span>`
+                        : nothingTemplate}
+                    `}
+              </div>
+            </div>
+
+            ${mediaStyle === "split" && mediaActive
               ? html`
-                  <div class="square-stats">
-                    ${room.temperature
-                      ? html`<span class="square-stat"><ha-icon icon="mdi:thermometer"></ha-icon>${room.temperature.value.toFixed(1)}${room.temperature.unit}</span>`
-                      : nothingTemplate}
-                    ${room.humidity
-                      ? html`<span class="square-stat"><ha-icon icon="mdi:water-percent"></ha-icon>${room.humidity.value}%</span>`
-                      : nothingTemplate}
-                    ${room.lux
-                      ? html`<span class="square-stat"><ha-icon icon="mdi:brightness-6"></ha-icon>${room.lux.value} ${room.lux.unit}</span>`
-                      : nothingTemplate}
-                  </div>
+                  <button
+                    type="button"
+                    class="bento-art-hero"
+                    title="${popupOnly ? `${media.name} (Open Details)` : `${media.playing ? "Pause" : "Play"} ${media.title}`}"
+                    aria-label="${media.playing ? "Pause" : "Play"} ${media.title}"
+                    @click=${handleMediaClick}
+                  >
+                    <ha-ripple></ha-ripple>
+                    ${media.artworkUrl
+                      ? html`<img class="bento-art-img" src="${media.artworkUrl}" alt="" />`
+                      : html`<div class="bento-art-fallback ${media.isTv ? "tv" : ""}">${media.badgeText}</div>`}
+                    <div class="bento-art-overlay">
+                      <ha-icon icon="${media.playing ? "mdi:pause" : "mdi:play"}"></ha-icon>
+                    </div>
+                  </button>
                 `
               : nothingTemplate}
           </div>
 
-          <div class="square-hero ${heroTone}">
-            <ha-icon icon="${room.roomIcon}"></ha-icon>
-            ${badgeVal != null
-              ? html`<span class="square-badge ${badgeTone}">${badgeVal}</span>`
-              : nothingTemplate}
-          </div>
-
-          ${railItems.length > 0
+          <!-- Zone 3: Bottom M3E Connected Action Dock -->
+          ${dockBtns.length > 0
             ? html`
-                <div class="square-rail">
-                  ${railItems.slice(0, 3).map(
-                    (item) => html`
+                <div class="bento-dock">
+                  ${dockBtns.map((btn, idx) => {
+                    const posClass = dockBtns.length === 1 ? "solo" : (idx === 0 ? "left" : "right");
+                    return html`
                       <button
                         type="button"
-                        class="square-rail-btn ${item.tone} ${railPopupOnly ? "status-only" : ""}"
-                        title="${item.title}"
-                        aria-label="${item.title}"
-                        @click=${item.onClick}
+                        class="bento-dock-btn ${posClass} ${btn.tone}"
+                        style="${btn.flexGrow ? `flex:${btn.flexGrow} 1 0;` : ""}"
+                        title="${btn.title}"
+                        aria-label="${btn.title}"
+                        @click=${btn.onClick}
                       >
                         <ha-ripple></ha-ripple>
-                        ${item.artworkUrl
-                          ? html`<img class="square-rail-art" src="${item.artworkUrl}" alt="" />`
-                          : html`<ha-icon icon="${item.icon}"></ha-icon>`}
+                        ${btn.thumbUrl ? html`<img class="bento-dock-thumb" src="${btn.thumbUrl}" alt="" />` : nothingTemplate}
+                        <ha-icon icon="${btn.icon}"></ha-icon>
+                        ${btn.label ? html`<span class="bento-dock-label">${btn.label}</span>` : nothingTemplate}
+                        ${btn.pct > 0 ? html`<span class="bento-dock-bar" style="width:${btn.pct}%;"></span>` : nothingTemplate}
                       </button>
-                    `
-                  )}
+                    `;
+                  })}
                 </div>
               `
             : nothingTemplate}
@@ -2200,7 +2312,7 @@ class PassableRoomCard extends LitElement {
         .room-title { font-size: 14px; }
       }
 
-      /* AUTO-SCALING M3E SQUARE TILE LAYOUT */
+      /* AUTO-SCALING M3E STRUCTURED BENTO SQUARE TILE */
       ha-card.square-card {
         container-type: inline-size;
         aspect-ratio: 1 / 1;
@@ -2212,11 +2324,25 @@ class PassableRoomCard extends LitElement {
         transform: scale(0.985);
       }
       ha-card.square-card.state-occupied:not(.state-alert):not(.state-warn) {
-        border-color: color-mix(in srgb, var(--m3-primary) 58%, transparent);
-        box-shadow: 0 0 0 1px color-mix(in srgb, var(--m3-primary) 22%, transparent), var(--md-sys-elevation-level1, 0 2px 8px rgba(0, 0, 0, 0.14));
+        border-color: color-mix(in srgb, var(--m3-primary) 60%, transparent);
+        box-shadow: 0 0 0 1px color-mix(in srgb, var(--m3-primary) 24%, transparent), var(--md-sys-elevation-level1, 0 2px 10px color-mix(in srgb, var(--m3-primary) 14%, transparent));
       }
-      .square-wrap {
+      .bento-art-wash {
+        position: absolute;
+        inset: 0;
+        z-index: 0;
+        pointer-events: none;
+        background-size: cover;
+        background-position: center;
+        opacity: 0.24;
+        -webkit-mask-image: radial-gradient(circle at 82% 52%, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.35) 55%, rgba(0, 0, 0, 0) 92%);
+        mask-image: radial-gradient(circle at 82% 52%, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.35) 55%, rgba(0, 0, 0, 0) 92%);
+        transition: opacity var(--m3-effects-default);
+      }
+      .bento-art-wash.paused { opacity: 0.12; }
+      .bento-inner {
         position: relative;
+        z-index: 1;
         width: 100%;
         height: 100%;
         aspect-ratio: 1 / 1;
@@ -2224,19 +2350,60 @@ class PassableRoomCard extends LitElement {
         display: flex;
         flex-direction: column;
         justify-content: space-between;
+        gap: clamp(6px, 3.5cqi, 10px);
         box-sizing: border-box;
       }
-      .square-top {
+      .bento-header {
         display: flex;
-        flex-direction: column;
-        gap: clamp(2px, 1.5cqi, 4px);
-        width: calc(100% - clamp(36px, 24cqi, 50px));
+        align-items: center;
+        gap: clamp(6px, 4cqi, 10px);
         min-width: 0;
-        z-index: 2;
       }
-      .square-title {
+      .bento-room-icon {
+        position: relative;
+        width: clamp(28px, 19cqi, 38px);
+        height: clamp(28px, 19cqi, 38px);
+        border-radius: 10px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        background: color-mix(in srgb, var(--m3-on-surface) 8%, transparent);
+        color: var(--m3-on-surface-variant);
+        --mdc-icon-size: clamp(16px, 10.5cqi, 21px);
+        transition: border-radius var(--m3-spatial-fast), background var(--m3-effects-default), color var(--m3-effects-default);
+      }
+      .bento-room-icon.lit {
+        border-radius: var(--m3-radius-full);
+        background: color-mix(in srgb, var(--m3-light-amber) 20%, transparent);
+        color: var(--m3-light-amber);
+      }
+      .bento-room-icon.alert {
+        border-radius: var(--m3-radius-full);
+        background: color-mix(in srgb, var(--m3-danger) 20%, transparent);
+        color: var(--m3-danger);
+      }
+      .bento-occ-dot {
+        position: absolute;
+        right: -2px;
+        bottom: -2px;
+        width: clamp(8px, 5cqi, 11px);
+        height: clamp(8px, 5cqi, 11px);
+        border-radius: var(--m3-radius-full);
+        border: 2px solid var(--m3-surface-low);
+        background: var(--m3-on-surface-variant);
+        opacity: 0.45;
+        transition: background var(--m3-effects-fast), opacity var(--m3-effects-fast), box-shadow var(--m3-effects-fast);
+      }
+      .bento-occ-dot.on {
+        background: var(--m3-good);
+        opacity: 1;
+        box-shadow: 0 0 6px color-mix(in srgb, var(--m3-good) 75%, transparent);
+      }
+      .bento-title-col { min-width: 0; flex: 1; }
+      .bento-room-name {
         font-family: var(--ha-font-family-heading, var(--font-family, inherit));
-        font-size: clamp(13px, 8.5cqi, 18px);
+        font-size: clamp(12.5px, 8cqi, 17px);
         font-weight: 700;
         line-height: 1.15;
         color: var(--m3-on-surface);
@@ -2244,150 +2411,186 @@ class PassableRoomCard extends LitElement {
         overflow: hidden;
         text-overflow: ellipsis;
       }
-      .square-counts {
-        font-size: clamp(10px, 5.2cqi, 12px);
+      .bento-counts {
+        font-size: clamp(10px, 5cqi, 11.5px);
         font-weight: 600;
         color: var(--m3-on-surface-variant);
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
       }
-      .square-stats {
+      .bento-hero {
         display: flex;
-        flex-wrap: wrap;
         align-items: center;
-        gap: clamp(4px, 2.5cqi, 8px);
-        margin-top: clamp(1px, 1cqi, 3px);
-        font-size: clamp(10.5px, 5.8cqi, 13px);
+        justify-content: space-between;
+        gap: clamp(6px, 4cqi, 10px);
+        min-width: 0;
+        margin: auto 0;
+      }
+      .bento-hero-left {
+        display: flex;
+        flex-direction: column;
+        gap: clamp(2px, 1.5cqi, 4px);
+        min-width: 0;
+        flex: 1;
+      }
+      .bento-hero-val {
+        font-size: clamp(21px, 16.5cqi, 36px);
+        font-weight: 800;
+        line-height: 1.05;
+        letter-spacing: -0.03em;
+        font-variant-numeric: tabular-nums;
+        color: var(--m3-on-surface);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .bento-hero-val.lit { color: var(--m3-light-amber); }
+      .bento-hero-val.occ { color: var(--m3-primary); }
+      .bento-hero-sub {
+        font-size: clamp(10px, 5.8cqi, 12.5px);
         font-weight: 600;
         color: var(--m3-on-surface-variant);
         font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        min-height: 1.15em;
       }
-      .square-stat {
-        display: inline-flex;
-        align-items: center;
-        gap: 2px;
+      .bento-sub-truncate {
+        display: block;
+        overflow: hidden;
+        text-overflow: ellipsis;
         white-space: nowrap;
       }
-      .square-stat ha-icon {
-        --mdc-icon-size: clamp(11px, 6cqi, 14px);
-        opacity: 0.85;
-      }
-      .square-hero {
+      .bento-alert-txt { font-weight: 700; }
+      .bento-alert-txt.warn { color: var(--m3-warn); }
+      .bento-alert-txt.danger { color: var(--m3-danger); }
+
+      .bento-art-hero {
         position: relative;
-        width: clamp(58px, 44cqi, 114px);
-        height: clamp(58px, 44cqi, 114px);
-        border-radius: var(--m3-radius-full);
+        width: clamp(40px, 27cqi, 58px);
+        height: clamp(40px, 27cqi, 58px);
+        border-radius: clamp(10px, 6.5cqi, 14px);
+        overflow: hidden;
+        border: 1px solid color-mix(in srgb, var(--m3-primary) 45%, transparent);
+        padding: 0;
+        flex-shrink: 0;
+        cursor: pointer;
+        background: var(--m3-surface-high);
+        box-shadow: var(--md-sys-elevation-level1, 0 3px 10px rgba(0, 0, 0, 0.22));
+        transition: transform var(--m3-spatial-fast), border-color var(--m3-effects-fast);
+      }
+      .bento-art-hero:active { transform: scale(0.93); }
+      .bento-art-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+      .bento-art-fallback {
+        width: 100%;
+        height: 100%;
         display: flex;
         align-items: center;
         justify-content: center;
-        background: color-mix(in srgb, var(--m3-on-surface) 7%, transparent);
-        color: color-mix(in srgb, var(--m3-on-surface-variant) 75%, transparent);
-        --mdc-icon-size: clamp(30px, 23cqi, 58px);
-        transition: background var(--m3-effects-default), color var(--m3-effects-default), transform var(--m3-spatial-fast);
-      }
-      .square-hero.occupied {
-        background: color-mix(in srgb, var(--m3-primary) 16%, transparent);
-        color: var(--m3-primary);
-      }
-      .square-hero.lights-on {
-        background: color-mix(in srgb, var(--m3-light-amber) 18%, transparent);
-        color: var(--m3-light-amber);
-      }
-      .square-hero.alert {
-        background: color-mix(in srgb, var(--m3-danger) 18%, transparent);
-        color: var(--m3-danger);
-      }
-      .square-badge {
-        position: absolute;
-        left: 0;
-        bottom: 0;
-        min-width: clamp(18px, 12cqi, 24px);
-        height: clamp(18px, 12cqi, 24px);
-        padding: 0 5px;
-        border-radius: var(--m3-radius-full);
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
+        color: #fff;
         font-size: clamp(10px, 5.5cqi, 12px);
         font-weight: 800;
-        font-variant-numeric: tabular-nums;
-        box-sizing: border-box;
-        background: var(--m3-surface-highest);
-        color: var(--m3-on-surface);
-        border: 2px solid var(--m3-surface-low);
+        background: linear-gradient(135deg, var(--m3-primary), #6366f1);
       }
-      .square-badge.lit {
-        background: var(--m3-light-amber);
-        color: #111;
-      }
-      .square-badge.warn {
-        background: var(--m3-warn);
-        color: #111;
-      }
-      .square-badge.danger {
-        background: var(--m3-danger);
-        color: #fff;
-      }
-      .square-rail {
+      .bento-art-fallback.tv { background: linear-gradient(135deg, #e11d48, #334155); }
+      .bento-art-overlay {
         position: absolute;
-        right: clamp(8px, 5.5cqi, 14px);
-        top: clamp(8px, 5.5cqi, 14px);
-        display: flex;
-        flex-direction: column;
-        gap: clamp(5px, 3cqi, 8px);
-        z-index: 3;
-      }
-      .square-rail-btn {
-        position: relative;
-        overflow: hidden;
-        width: clamp(30px, 21cqi, 42px);
-        height: clamp(30px, 21cqi, 42px);
-        padding: 0;
-        border-radius: var(--m3-radius-full);
-        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 50%, transparent);
-        background: var(--m3-surface-high);
-        color: var(--m3-on-surface-variant);
+        inset: 0;
+        background: rgba(0, 0, 0, 0.34);
         display: flex;
         align-items: center;
         justify-content: center;
+        color: #fff;
+        --mdc-icon-size: clamp(16px, 11cqi, 22px);
+        transition: background var(--m3-effects-fast);
+      }
+      .bento-art-hero:hover .bento-art-overlay { background: rgba(0, 0, 0, 0.5); }
+
+      .bento-dock {
+        display: flex;
+        gap: 2px;
+        width: 100%;
+        min-width: 0;
+      }
+      .bento-dock-btn {
+        position: relative;
+        overflow: hidden;
+        flex: 1 1 0;
+        min-width: 0;
+        height: clamp(30px, 19cqi, 38px);
+        padding: 0 clamp(6px, 3.8cqi, 10px);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 48%, transparent);
+        background: var(--m3-surface-highest);
+        color: var(--m3-on-surface-variant);
+        font-family: inherit;
+        font-size: clamp(10px, 5.8cqi, 12px);
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: clamp(3px, 2cqi, 5px);
         cursor: pointer;
-        --mdc-icon-size: clamp(15px, 10cqi, 20px);
-        transition: transform var(--m3-spatial-fast), background var(--m3-effects-fast), color var(--m3-effects-fast), border-color var(--m3-effects-fast);
+        --mdc-icon-size: clamp(13px, 8cqi, 16px);
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast), background var(--m3-effects-fast), color var(--m3-effects-fast), border-color var(--m3-effects-fast);
       }
-      .square-rail-btn:active {
-        transform: scale(0.92);
-      }
-      .square-rail-btn.lit {
+      .bento-dock-btn:active { transform: scale(0.95); }
+      .bento-dock-btn.left { border-radius: var(--m3-radius-full) 8px 8px var(--m3-radius-full); }
+      .bento-dock-btn.right { border-radius: 8px var(--m3-radius-full) var(--m3-radius-full) 8px; }
+      .bento-dock-btn.solo { border-radius: var(--m3-radius-full); }
+      .bento-dock-btn.lit {
+        border-radius: var(--m3-radius-full);
         background: color-mix(in srgb, var(--m3-light-amber) 22%, var(--m3-surface));
-        border-color: color-mix(in srgb, var(--m3-light-amber) 55%, transparent);
+        border-color: color-mix(in srgb, var(--m3-light-amber) 52%, transparent);
         color: var(--m3-light-amber);
       }
-      .square-rail-btn.primary {
+      .bento-dock-btn.playing {
+        border-radius: var(--m3-radius-full);
         background: var(--m3-primary-container);
         border-color: color-mix(in srgb, var(--m3-primary) 50%, transparent);
         color: var(--m3-on-primary-container);
       }
-      .square-rail-btn.good {
+      .bento-dock-btn.good {
+        border-radius: var(--m3-radius-full);
         background: color-mix(in srgb, var(--m3-good) 20%, var(--m3-surface));
-        border-color: color-mix(in srgb, var(--m3-good) 50%, transparent);
+        border-color: color-mix(in srgb, var(--m3-good) 48%, transparent);
         color: var(--m3-good);
       }
-      .square-rail-btn.warn {
+      .bento-dock-btn.warn {
+        border-radius: var(--m3-radius-full);
         background: color-mix(in srgb, var(--m3-warn) 20%, var(--m3-surface));
-        border-color: color-mix(in srgb, var(--m3-warn) 50%, transparent);
+        border-color: color-mix(in srgb, var(--m3-warn) 48%, transparent);
         color: var(--m3-warn);
       }
-      .square-rail-btn.danger {
+      .bento-dock-btn.danger {
+        border-radius: var(--m3-radius-full);
         background: color-mix(in srgb, var(--m3-danger) 20%, var(--m3-surface));
         border-color: color-mix(in srgb, var(--m3-danger) 55%, transparent);
         color: var(--m3-danger);
       }
-      .square-rail-art {
-        width: 100%;
-        height: 100%;
-        object-fit: cover;
+      .bento-dock-thumb {
+        width: clamp(16px, 11cqi, 22px);
+        height: clamp(16px, 11cqi, 22px);
         border-radius: var(--m3-radius-full);
+        object-fit: cover;
+        flex-shrink: 0;
+      }
+      .bento-dock-label {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        min-width: 0;
+      }
+      .bento-dock-bar {
+        position: absolute;
+        left: 0;
+        bottom: 0;
+        height: 2.5px;
+        background: var(--m3-light-amber);
+        opacity: 0.85;
+        pointer-events: none;
       }
       .compact-header {
         display: flex;
@@ -3287,12 +3490,22 @@ class PassableRoomCardEditor extends LitElement {
 
             ${(c.layout || "compact") === "square"
               ? html`
-                  <div class="field-col">
-                    <label class="field-label">Side Icons Tap Action (Square Tile)</label>
-                    <select class="input-select" .value=${c.square_rail_action || "toggle"} .configValue=${"square_rail_action"} @change=${this._valueChanged}>
-                      <option value="toggle">Quick Toggle (Lights / Media / Lock / Fan)</option>
-                      <option value="popup">Status Only (Open Room Popup)</option>
-                    </select>
+                  <div class="grid-2">
+                    <div class="field-col">
+                      <label class="field-label">Media Display Style (Square)</label>
+                      <select class="input-select" .value=${c.square_media_style || "split"} .configValue=${"square_media_style"} @change=${this._valueChanged}>
+                        <option value="split">Center Split Artwork</option>
+                        <option value="dock">Connected Dock Art Pill</option>
+                        <option value="wash">Ambient Art Wash + Mini Dock</option>
+                      </select>
+                    </div>
+                    <div class="field-col">
+                      <label class="field-label">Controls Tap Action (Square)</label>
+                      <select class="input-select" .value=${c.square_rail_action || "toggle"} .configValue=${"square_rail_action"} @change=${this._valueChanged}>
+                        <option value="toggle">Quick Toggle (Lights / Media / Lock / Fan)</option>
+                        <option value="popup">Status Only (Open Room Popup)</option>
+                      </select>
+                    </div>
                   </div>
                   <div class="toggle-row">
                     <span>Show Device & Entity Count (Square Tile)</span>
