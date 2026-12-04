@@ -1,7 +1,7 @@
 # Passable Room Card
 
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://github.com/hacs/default)
-[![version](https://img.shields.io/badge/version-v1.6.1-blue.svg)](https://github.com/GBear09/passable-room-card/releases)
+[![version](https://img.shields.io/badge/version-v1.7.0-blue.svg)](https://github.com/GBear09/passable-room-card/releases)
 [![license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 A dynamic, auto-discovering Room Overview & Control card for Home Assistant aligned with the Passable Material 3 Expressive design system (`passable-safety-card`, `passable-appliance-card`, `passable-hvac-card`, and `passable-status-summary-card`).
@@ -63,6 +63,7 @@ default_light_mode: group
 | `name` | string | Area name | Custom display title override |
 | `icon` | string | Area icon | Custom MDI icon override (e.g. `mdi:sofa`) |
 | `show_header` | boolean | `true` | Show card header bar in `expanded` mode |
+| `embed_passable_cards` | boolean | `true` | Embed installed `<passable-media-player-card>` and `<passable-lighting-card>` (`room_embed` mode) at runtime in Expanded View for zero UI drift (falls back cleanly if not installed) |
 | `default_light_mode` | string | `"group"` | Initial light dimmer mode: `"group"` or `"individual"` |
 | `navigation_path` | string | — | Optional dashboard path for quick navigation from the popup header |
 | `temperature_entity` | string | Auto | Override primary temperature sensor |

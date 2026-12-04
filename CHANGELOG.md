@@ -2,6 +2,14 @@
 
 All notable changes to **Passable Room Card** will be documented in this file.
 
+## [1.7.0] - 2026-12-04
+
+### Added
+- **Zero-Drift Runtime Card Embedding**:
+  - Expanded Media Player now embeds the standard `<passable-media-player-card>` directly at runtime when installed (with `use_art_colors: true`, `tap_opens_popup: true`, auto-discovered `ma_entity_id`, and built-in multi-player switcher), falling back seamlessly to the built-in M3 media player if not installed.
+  - Expanded Individual Light Controls now embed `<passable-lighting-card>` (`display_mode: "room_embed"`) at runtime when installed (`supportsRoomEmbed`), inheriting all engine room overrides, notifications, `✨ Scenes` chips, and slider styling automatically, with built-in `.light-item-row` fallback.
+  - Added `embed_passable_cards` toggle (default `true`) to the Visual UI Editor.
+
 ## [1.6.1] - 2026-12-04
 
 ### Fixed & Changed

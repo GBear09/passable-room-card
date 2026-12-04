@@ -1,6 +1,6 @@
 /**
  * Passable Room Card
- * Version: 1.6.1
+ * Version: 1.7.0
  * GitHub: https://github.com/GBear09/passable-room-card
  *
  * Dynamic Home Assistant Room Overview & Control Custom Card.
@@ -8,7 +8,7 @@
  * Compact (with Expanded-in-Popup) or inline Expanded views.
  */
 
-const CARD_VERSION = "1.6.1";
+const CARD_VERSION = "1.7.0";
 
 console.info(
   `%c PASSABLE-ROOM-CARD %c v${CARD_VERSION} IS LOADED `,
@@ -127,6 +127,11 @@ class PassableRoomCard extends LitElement {
     this._lastArtUrl = null;
     this._nowTick = 0;
     this._tickInterval = null;
+    this._embeddedMediaEl = null;
+    this._embeddedMediaKey = null;
+    this._embeddedLightsEl = null;
+    this._embeddedLightsKey = null;
+    this._lastRenderedRoom = null;
     this._toastMessage = "";
     this._toastVisible = false;
     this._toastTimer = null;
@@ -154,6 +159,7 @@ class PassableRoomCard extends LitElement {
       show_entity_count: false,
       show_discovery_tab: false,
       filter_indicator_lights: true,
+      embed_passable_cards: true,
       show_header: true,
       default_light_mode: "group",
       exclude_entities: [],
@@ -167,6 +173,7 @@ class PassableRoomCard extends LitElement {
     this.config.show_entity_count = Boolean(this.config.show_entity_count);
     this.config.show_discovery_tab = this.config.show_discovery_tab === true;
     this.config.filter_indicator_lights = this.config.filter_indicator_lights !== false;
+    this.config.embed_passable_cards = this.config.embed_passable_cards !== false;
     this._lightMode = this.config.default_light_mode === "individual" ? "individual" : "group";
   }
 
@@ -210,6 +217,84 @@ class PassableRoomCard extends LitElement {
       this._attachOverlayScrollGuard();
     } else {
       this._detachOverlayScrollGuard();
+    }
+    this._syncEmbeddedCards();
+  }
+
+  _canEmbedMedia() {
+    return this.config?.embed_passable_cards !== false && Boolean(customElements.get("passable-media-player-card"));
+  }
+
+  _canEmbedLights() {
+    return this.config?.embed_passable_cards !== false && Boolean(customElements.get("passable-lighting-card")?.supportsRoomEmbed);
+  }
+
+  _syncEmbeddedCards() {
+    const room = this._lastRenderedRoom;
+    if (!room || !this.hass || !this.renderRoot) return;
+
+    const mediaHost = this.renderRoot.querySelector(".embedded-media-host");
+    if (mediaHost && room.primaryMedia && this._canEmbedMedia()) {
+      const media = room.primaryMedia;
+      const key = JSON.stringify([media.id, media.maEntityId || "", media.name]);
+      if (!this._embeddedMediaEl) {
+        this._embeddedMediaEl = document.createElement("passable-media-player-card");
+      }
+      if (this._embeddedMediaKey !== key) {
+        try {
+          this._embeddedMediaEl.setConfig({
+            type: "custom:passable-media-player-card",
+            entity_id: media.id,
+            name: media.name,
+            use_art_colors: true,
+            tap_opens_popup: true,
+            ...(media.maEntityId ? { ma_entity_id: media.maEntityId } : {}),
+            options: {
+              always_show_power_button: true,
+              show_volume_step_buttons: true,
+            },
+          });
+          this._embeddedMediaKey = key;
+        } catch (_e) {
+          this._embeddedMediaEl = null;
+          this._embeddedMediaKey = null;
+        }
+      }
+      if (this._embeddedMediaEl) {
+        this._embeddedMediaEl.hass = this.hass;
+        if (mediaHost.firstElementChild !== this._embeddedMediaEl) {
+          mediaHost.replaceChildren(this._embeddedMediaEl);
+        }
+      }
+    }
+
+    const lightsHost = this.renderRoot.querySelector(".embedded-lights-host");
+    if (lightsHost && room.lights.length > 0 && this._canEmbedLights()) {
+      const entityIds = room.lights.map((l) => l.id);
+      const key = JSON.stringify([room.roomName, ...entityIds]);
+      if (!this._embeddedLightsEl) {
+        this._embeddedLightsEl = document.createElement("passable-lighting-card");
+      }
+      if (this._embeddedLightsKey !== key) {
+        try {
+          this._embeddedLightsEl.setConfig({
+            type: "custom:passable-lighting-card",
+            display_mode: "room_embed",
+            room_name: room.roomName,
+            embed_entities: entityIds,
+          });
+          this._embeddedLightsKey = key;
+        } catch (_e) {
+          this._embeddedLightsEl = null;
+          this._embeddedLightsKey = null;
+        }
+      }
+      if (this._embeddedLightsEl) {
+        this._embeddedLightsEl.hass = this.hass;
+        if (lightsHost.firstElementChild !== this._embeddedLightsEl) {
+          lightsHost.replaceChildren(this._embeddedLightsEl);
+        }
+      }
     }
   }
 
@@ -1710,6 +1795,60 @@ class PassableRoomCard extends LitElement {
   _renderMediaTile(room) {
     const media = room.primaryMedia;
     if (!media) return nothingTemplate;
+
+    const renderSwitcher = () =>
+      room.allMedia.length === 2
+        ? html`
+            <div class="m3-seg-tabs media-switcher-tabs" role="tablist" aria-label="Room Media Players">
+              ${room.allMedia.map(
+                (mp) => html`
+                  <button
+                    type="button"
+                    class="m3-seg-tab ${mp.id === media.id ? "active-tab" : ""}"
+                    title="${mp.name}"
+                    @click=${() => {
+                      this._selectedMediaId = mp.id;
+                      this._speakerSettingsOpen = false;
+                    }}
+                  >
+                    <ha-ripple></ha-ripple>
+                    <span class="media-tab-label">${mp.name}</span>
+                  </button>
+                `
+              )}
+            </div>
+          `
+        : room.allMedia.length >= 3
+          ? html`
+              <div class="m3-select-wrap">
+                <ha-icon icon="mdi:speaker-multiple" class="m3-select-icon"></ha-icon>
+                <select
+                  class="media-source-select with-leading-icon"
+                  aria-label="Select Room Media Player"
+                  .value=${media.id}
+                  @change=${(e) => {
+                    this._selectedMediaId = e.target.value;
+                    this._speakerSettingsOpen = false;
+                  }}
+                >
+                  ${room.allMedia.map(
+                    (mp) => html`<option value="${mp.id}" ?selected=${mp.id === media.id}>${mp.name} (${mp.state})</option>`
+                  )}
+                </select>
+                <ha-icon icon="mdi:chevron-down" class="m3-select-chevron"></ha-icon>
+              </div>
+            `
+          : nothingTemplate;
+
+    if (this._canEmbedMedia()) {
+      return html`
+        <div class="m3-tile embedded-media-tile">
+          ${renderSwitcher()}
+          <div class="embedded-card-host embedded-media-host"></div>
+        </div>
+      `;
+    }
+
     const volPct = media.volume != null ? Math.round(this._getSliderValue(`vol:${media.id}`, media.volume)) : null;
     const progressPct = media.duration > 0 ? Math.max(0, Math.min(100, (media.position / media.duration) * 100)) : 0;
 
@@ -1722,48 +1861,7 @@ class PassableRoomCard extends LitElement {
 
     return html`
       <div class="m3-tile media-tile ${palette ? "has-art-theme" : ""}" style="${tileStyle}">
-        ${room.allMedia.length === 2
-          ? html`
-              <div class="m3-seg-tabs media-switcher-tabs" role="tablist" aria-label="Room Media Players">
-                ${room.allMedia.map(
-                  (mp) => html`
-                    <button
-                      type="button"
-                      class="m3-seg-tab ${mp.id === media.id ? "active-tab" : ""}"
-                      title="${mp.name}"
-                      @click=${() => {
-                        this._selectedMediaId = mp.id;
-                        this._speakerSettingsOpen = false;
-                      }}
-                    >
-                      <ha-ripple></ha-ripple>
-                      <span class="media-tab-label">${mp.name}</span>
-                    </button>
-                  `
-                )}
-              </div>
-            `
-          : room.allMedia.length >= 3
-            ? html`
-                <div class="m3-select-wrap">
-                  <ha-icon icon="mdi:speaker-multiple" class="m3-select-icon"></ha-icon>
-                  <select
-                    class="media-source-select with-leading-icon"
-                    aria-label="Select Room Media Player"
-                    .value=${media.id}
-                    @change=${(e) => {
-                      this._selectedMediaId = e.target.value;
-                      this._speakerSettingsOpen = false;
-                    }}
-                  >
-                    ${room.allMedia.map(
-                      (mp) => html`<option value="${mp.id}" ?selected=${mp.id === media.id}>${mp.name} (${mp.state})</option>`
-                    )}
-                  </select>
-                  <ha-icon icon="mdi:chevron-down" class="m3-select-chevron"></ha-icon>
-                </div>
-              `
-            : nothingTemplate}
+        ${renderSwitcher()}
 
         <!-- Top Player Bar -->
         <div class="mp-top-bar">
@@ -2251,8 +2349,10 @@ class PassableRoomCard extends LitElement {
                             `
                           : nothingTemplate}
                       `
-                    : html`
-                        <div class="individual-lights">
+                    : this._canEmbedLights()
+                      ? html`<div class="embedded-card-host embedded-lights-host"></div>`
+                      : html`
+                          <div class="individual-lights">
                           ${room.lights.map((l) => {
                             const lPct = Math.round(this._getSliderValue(l.id, l.on ? l.brightness : 0));
                             return html`
@@ -2616,17 +2716,19 @@ class PassableRoomCard extends LitElement {
   render() {
     if (!this.hass || !this.config) return html``;
     const room = this._discoverRoom();
+    this._lastRenderedRoom = room;
 
     const showExpanded = this.config.layout === "expanded" || (this._modalOpen && this._modalTab === "controls");
-    if (showExpanded && room.primaryMedia?.playing && room.primaryMedia.duration > 0) {
+    const useBuiltInMedia = !this._canEmbedMedia();
+    if (useBuiltInMedia && showExpanded && room.primaryMedia?.playing && room.primaryMedia.duration > 0) {
       this._startTicker();
     } else {
       this._stopTicker();
     }
 
-    if (showExpanded && room.primaryMedia?.artworkUrl) {
+    if (useBuiltInMedia && showExpanded && room.primaryMedia?.artworkUrl) {
       this._extractArtworkColors(room.primaryMedia.artworkUrl);
-    } else if (!room.primaryMedia?.artworkUrl && this._lastArtUrl) {
+    } else if ((!useBuiltInMedia || !room.primaryMedia?.artworkUrl) && this._lastArtUrl) {
       this._lastArtUrl = null;
       this._artworkPalette = null;
     }
@@ -3307,6 +3409,22 @@ class PassableRoomCard extends LitElement {
       @container (max-width: 560px) { .expanded-grid.cols-2 { grid-template-columns: minmax(0, 1fr); } }
       @media (max-width: 600px) { .expanded-grid.cols-2 { grid-template-columns: minmax(0, 1fr); } }
 
+      .embedded-card-host {
+        width: 100%;
+        min-width: 0;
+        display: block;
+      }
+      .embedded-media-tile {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 10px;
+        overflow: hidden;
+      }
+      .embedded-media-host passable-media-player-card {
+        --ha-card-box-shadow: none;
+        --ha-card-border-width: 0;
+      }
       .lights-tile, .media-tile, .locks-tile { display: flex; flex-direction: column; gap: 12px; height: 100%; box-sizing: border-box; }
       .tile-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
       .tile-title-row { display: flex; align-items: center; gap: 8px; }
@@ -4303,6 +4421,14 @@ class PassableRoomCardEditor extends LitElement {
               <ha-switch
                 .checked=${c.show_discovery_tab === true}
                 .configValue=${"show_discovery_tab"}
+                @change=${this._valueChanged}
+              ></ha-switch>
+            </div>
+            <div class="toggle-row">
+              <span>Embed Passable Lighting & Media Cards</span>
+              <ha-switch
+                .checked=${c.embed_passable_cards !== false}
+                .configValue=${"embed_passable_cards"}
                 @change=${this._valueChanged}
               ></ha-switch>
             </div>
