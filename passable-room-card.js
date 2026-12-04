@@ -8,7 +8,7 @@
  * Compact (with Expanded-in-Popup) or inline Expanded views.
  */
 
-const CARD_VERSION = "1.2.1";
+const CARD_VERSION = "1.2.2";
 
 console.info(
   `%c PASSABLE-ROOM-CARD %c v${CARD_VERSION} IS LOADED `,
@@ -83,6 +83,10 @@ class PassableRoomCard extends LitElement {
     this._modalOpen = false;
     this._modalClosing = false;
     this._closeModalTimer = null;
+    this._swipeResetTimer = null;
+    this._scrollLockedElements = null;
+    this._scrollGuardOverlay = null;
+    this._modalOpenedAt = 0;
     this._modalTab = "controls";
     this._lightMode = "group";
     this._selectedMediaId = null;
@@ -91,6 +95,12 @@ class PassableRoomCard extends LitElement {
     this._toastMessage = "";
     this._toastVisible = false;
     this._toastTimer = null;
+    this._onOverlayWheel = this._onOverlayWheel.bind(this);
+    this._onOverlayTouchStart = this._onOverlayTouchStart.bind(this);
+    this._onOverlayTouchMove = this._onOverlayTouchMove.bind(this);
+    this._handlePopupTouchStart = this._handlePopupTouchStart.bind(this);
+    this._handlePopupTouchMove = this._handlePopupTouchMove.bind(this);
+    this._handlePopupTouchEnd = this._handlePopupTouchEnd.bind(this);
     this._onKeyDown = (ev) => {
       if (ev.key === "Escape" && this._modalOpen) {
         this._closeModal();
@@ -145,11 +155,22 @@ class PassableRoomCard extends LitElement {
     window.addEventListener("keydown", this._onKeyDown);
   }
 
+  updated() {
+    if (this._modalOpen) {
+      this._attachOverlayScrollGuard();
+    } else {
+      this._detachOverlayScrollGuard();
+    }
+  }
+
   disconnectedCallback() {
     super.disconnectedCallback();
     window.removeEventListener("keydown", this._onKeyDown);
     if (this._toastTimer) clearTimeout(this._toastTimer);
     if (this._closeModalTimer) clearTimeout(this._closeModalTimer);
+    if (this._swipeResetTimer) clearTimeout(this._swipeResetTimer);
+    this._detachOverlayScrollGuard();
+    this._unlockBackgroundScroll();
   }
 
   _showToast(msg) {
@@ -181,22 +202,276 @@ class PassableRoomCard extends LitElement {
     this._closeModal();
   }
 
+  _fireHaptic(type = "light") {
+    this.dispatchEvent(new CustomEvent("haptic", { detail: type, bubbles: true, composed: true }));
+  }
+
   _openModal(tab = "controls", ev) {
     if (ev) ev.stopPropagation();
+    this._fireHaptic("light");
     if (this._closeModalTimer) clearTimeout(this._closeModalTimer);
+    if (this._swipeResetTimer) clearTimeout(this._swipeResetTimer);
+    this._modalOpenedAt = Date.now();
     this._modalClosing = false;
     this._modalTab = tab;
     this._modalOpen = true;
+    this._lockBackgroundScroll();
   }
 
   _closeModal(ev) {
     if (ev) ev.stopPropagation();
     if (!this._modalOpen || this._modalClosing) return;
+    this._fireHaptic("light");
+    if (this._swipeResetTimer) clearTimeout(this._swipeResetTimer);
     this._modalClosing = true;
+    const overlay = this.shadowRoot?.querySelector(".popup-overlay");
+    const content = this.shadowRoot?.querySelector(".popup-content");
+    if (overlay) overlay.classList.add("closing");
+    if (content) content.classList.add("closing");
+    if (this._closeModalTimer) clearTimeout(this._closeModalTimer);
     this._closeModalTimer = setTimeout(() => {
       this._modalOpen = false;
       this._modalClosing = false;
-    }, 160);
+      this._detachOverlayScrollGuard();
+      this._unlockBackgroundScroll();
+    }, 180);
+  }
+
+  _lockBackgroundScroll() {
+    if (this._scrollLockedElements) return;
+    const lockMap = (window.__passableScrollLocks =
+      window.__passableScrollLocks || new Map());
+    const targets = new Set();
+    if (document.documentElement) targets.add(document.documentElement);
+    if (document.body) targets.add(document.body);
+    if (document.scrollingElement) targets.add(document.scrollingElement);
+
+    let node = this.parentNode;
+    while (node) {
+      if (node.nodeType === 1) {
+        const oy = window.getComputedStyle(node).overflowY;
+        if (oy === "auto" || oy === "scroll" || oy === "overlay" || node.id === "view") {
+          targets.add(node);
+        }
+      }
+      node = node.parentNode || node.host || null;
+    }
+
+    const locked = [];
+    targets.forEach((el) => {
+      let entry = lockMap.get(el);
+      if (!entry) {
+        entry = {
+          count: 0,
+          overflow: el.style.overflow,
+          overflowY: el.style.overflowY,
+          overscrollBehavior: el.style.overscrollBehavior,
+        };
+        lockMap.set(el, entry);
+      }
+      if (entry.count === 0) {
+        el.style.overflowY = "hidden";
+        el.style.overscrollBehavior = "none";
+      }
+      entry.count += 1;
+      locked.push(el);
+    });
+    this._scrollLockedElements = locked;
+  }
+
+  _unlockBackgroundScroll() {
+    if (!this._scrollLockedElements) return;
+    const lockMap = window.__passableScrollLocks;
+    this._scrollLockedElements.forEach((el) => {
+      const entry = lockMap && lockMap.get(el);
+      if (!entry) return;
+      entry.count -= 1;
+      if (entry.count <= 0) {
+        el.style.overflow = entry.overflow;
+        el.style.overflowY = entry.overflowY;
+        el.style.overscrollBehavior = entry.overscrollBehavior;
+        lockMap.delete(el);
+      }
+    });
+    this._scrollLockedElements = null;
+  }
+
+  _attachOverlayScrollGuard() {
+    const overlay = this.shadowRoot?.querySelector(".popup-overlay");
+    if (overlay === this._scrollGuardOverlay) return;
+    this._detachOverlayScrollGuard();
+    if (!overlay) return;
+    overlay.addEventListener("wheel", this._onOverlayWheel, { passive: false });
+    overlay.addEventListener("touchstart", this._onOverlayTouchStart, { passive: true });
+    overlay.addEventListener("touchmove", this._onOverlayTouchMove, { passive: false });
+    this._scrollGuardOverlay = overlay;
+  }
+
+  _detachOverlayScrollGuard() {
+    if (!this._scrollGuardOverlay) return;
+    this._scrollGuardOverlay.removeEventListener("wheel", this._onOverlayWheel);
+    this._scrollGuardOverlay.removeEventListener("touchstart", this._onOverlayTouchStart);
+    this._scrollGuardOverlay.removeEventListener("touchmove", this._onOverlayTouchMove);
+    this._scrollGuardOverlay = null;
+  }
+
+  _findModalScrollContainer(ev, overlay) {
+    const path = typeof ev.composedPath === "function" ? ev.composedPath() : [];
+    const contentEl = overlay ? overlay.querySelector(".popup-content") : null;
+    if (!contentEl || !path.includes(contentEl)) return null;
+    for (const el of path) {
+      if (el === overlay) break;
+      if (!el || el.nodeType !== 1 || !contentEl.contains(el)) continue;
+      const oy = window.getComputedStyle(el).overflowY;
+      if ((oy === "auto" || oy === "scroll" || oy === "overlay") && el.scrollHeight > el.clientHeight + 1) {
+        return el;
+      }
+    }
+    return null;
+  }
+
+  _onOverlayWheel(ev) {
+    const scroller = this._findModalScrollContainer(ev, this._scrollGuardOverlay);
+    if (!scroller) {
+      if (ev.cancelable) ev.preventDefault();
+      return;
+    }
+    const atTop = scroller.scrollTop <= 0;
+    const atBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
+    if ((ev.deltaY < 0 && atTop) || (ev.deltaY > 0 && atBottom)) {
+      if (ev.cancelable) ev.preventDefault();
+    }
+  }
+
+  _onOverlayTouchStart(ev) {
+    if (ev.touches && ev.touches.length === 1) {
+      this._guardTouchY = ev.touches[0].clientY;
+      this._guardTouchX = ev.touches[0].clientX;
+    }
+  }
+
+  _onOverlayTouchMove(ev) {
+    if (!ev.touches || ev.touches.length !== 1) return;
+    const path = typeof ev.composedPath === "function" ? ev.composedPath() : [];
+    if (path.some((el) => el?.tagName === "INPUT" && el.type === "range")) return;
+    const curY = ev.touches[0].clientY;
+    const curX = ev.touches[0].clientX;
+    const dy = curY - this._guardTouchY;
+    const dx = curX - this._guardTouchX;
+    this._guardTouchY = curY;
+    this._guardTouchX = curX;
+    if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 4) return;
+    const scroller = this._findModalScrollContainer(ev, this._scrollGuardOverlay);
+    if (!scroller) {
+      if (ev.cancelable) ev.preventDefault();
+      return;
+    }
+    const atTop = scroller.scrollTop <= 0;
+    const atBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
+    if ((dy > 0 && atTop) || (dy < 0 && atBottom)) {
+      if (ev.cancelable) ev.preventDefault();
+    }
+  }
+
+  _handlePopupTouchStart(e) {
+    if (!e.touches || e.touches.length !== 1) return;
+    const path = typeof e.composedPath === "function" ? e.composedPath() : [];
+    if (path.some((el) => el?.tagName === "INPUT" || el?.tagName === "SELECT")) return;
+    const popupContent = e.currentTarget;
+    const scrollArea = popupContent.querySelector(".modal-scroll-area");
+    if (scrollArea && e.target && scrollArea.contains(e.target) && scrollArea.scrollTop > 0) return;
+    clearTimeout(this._swipeResetTimer);
+    this._popupTouchStartY = e.touches[0].clientY;
+    this._popupTouchStartX = e.touches[0].clientX;
+    this._popupTouchCurrentY = this._popupTouchStartY;
+    this._popupTouchTarget = popupContent;
+    this._popupTouchDragging = false;
+    this._popupTouchLockedHorizontal = false;
+  }
+
+  _handlePopupTouchMove(e) {
+    if (this._popupTouchStartY === undefined || !this._popupTouchTarget || this._popupTouchLockedHorizontal) return;
+    if (!e.touches || e.touches.length !== 1) return;
+    const popupContent = this._popupTouchTarget;
+    const curY = e.touches[0].clientY;
+    const curX = e.touches[0].clientX;
+    const dy = curY - this._popupTouchStartY;
+    const dx = curX - (this._popupTouchStartX ?? curX);
+    if (!this._popupTouchDragging) {
+      if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 8) {
+        this._popupTouchLockedHorizontal = true;
+        return;
+      }
+      if (dy > 6) {
+        this._popupTouchDragging = true;
+        popupContent.style.animation = "none";
+        popupContent.style.transition = "none";
+      } else {
+        return;
+      }
+    }
+    if (dy > 0) {
+      if (e.cancelable) e.preventDefault();
+      this._popupTouchCurrentY = curY;
+      popupContent.style.transform = `translateY(${dy}px)`;
+      const overlay = this.shadowRoot?.querySelector(".popup-overlay");
+      if (overlay) {
+        overlay.style.animation = "none";
+        overlay.style.opacity = String(Math.max(0.2, 1 - dy / 360));
+      }
+    }
+  }
+
+  _handlePopupTouchEnd() {
+    if (this._popupTouchStartY === undefined || !this._popupTouchTarget) return;
+    const popupContent = this._popupTouchTarget;
+    const overlay = this.shadowRoot?.querySelector(".popup-overlay");
+    const deltaY = this._popupTouchDragging && this._popupTouchCurrentY !== undefined
+      ? this._popupTouchCurrentY - this._popupTouchStartY
+      : 0;
+    const wasDragging = this._popupTouchDragging;
+    this._popupTouchStartY = undefined;
+    this._popupTouchStartX = undefined;
+    this._popupTouchCurrentY = undefined;
+    this._popupTouchTarget = null;
+    this._popupTouchDragging = false;
+    this._popupTouchLockedHorizontal = false;
+
+    if (deltaY > 80) {
+      this._fireHaptic("light");
+      popupContent.style.transition = "transform 180ms ease-in, opacity 180ms ease-in";
+      popupContent.style.transform = "translateY(100%)";
+      popupContent.style.opacity = "0";
+      if (overlay) {
+        overlay.style.transition = "opacity 180ms ease-in";
+        overlay.style.opacity = "0";
+      }
+      clearTimeout(this._closeModalTimer);
+      this._closeModalTimer = setTimeout(() => {
+        this._modalOpen = false;
+        this._modalClosing = false;
+        this._detachOverlayScrollGuard();
+        this._unlockBackgroundScroll();
+        this.requestUpdate();
+      }, 180);
+    } else if (wasDragging) {
+      popupContent.style.transition = "transform 250ms cubic-bezier(0.2, 0, 0, 1)";
+      popupContent.style.transform = "translateY(0px)";
+      if (overlay) {
+        overlay.style.transition = "opacity 250ms cubic-bezier(0.2, 0, 0, 1)";
+        overlay.style.opacity = "1";
+      }
+      this._swipeResetTimer = setTimeout(() => {
+        popupContent.style.transition = "";
+        popupContent.style.transform = "";
+        popupContent.style.animation = "";
+        if (overlay) {
+          overlay.style.transition = "";
+          overlay.style.opacity = "";
+          overlay.style.animation = "";
+        }
+      }, 250);
+    }
   }
 
   _isValidState(stateObj) {
@@ -1546,7 +1821,9 @@ class PassableRoomCard extends LitElement {
       <div
         class="popup-overlay ${this._modalClosing ? "closing" : ""}"
         @click=${(ev) => {
-          if (ev.target === ev.currentTarget) this._closeModal(ev);
+          if (ev.target === ev.currentTarget && Date.now() - (this._modalOpenedAt || 0) >= 250) {
+            this._closeModal(ev);
+          }
         }}
       >
         <div
@@ -1555,6 +1832,10 @@ class PassableRoomCard extends LitElement {
           aria-modal="true"
           aria-label="${room.roomName} Room Overview"
           @click=${(ev) => ev.stopPropagation()}
+          @touchstart=${this._handlePopupTouchStart}
+          @touchmove=${this._handlePopupTouchMove}
+          @touchend=${this._handlePopupTouchEnd}
+          @touchcancel=${this._handlePopupTouchEnd}
         >
           <div class="drag-handle"></div>
           <div class="toast ${this._toastVisible ? "show" : ""}" role="status" aria-live="polite">
