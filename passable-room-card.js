@@ -8,7 +8,7 @@
  * Compact (with Expanded-in-Popup) or inline Expanded views.
  */
 
-const CARD_VERSION = "1.1.0";
+const CARD_VERSION = "1.2.0";
 
 console.info(
   `%c PASSABLE-ROOM-CARD %c v${CARD_VERSION} IS LOADED `,
@@ -934,7 +934,7 @@ class PassableRoomCard extends LitElement {
       <div class="m3-tile ${media.playing ? "media-active" : ""} media-tile">
         ${room.allMedia.length > 1
           ? html`
-              <div class="m3-seg-tabs" role="tablist" aria-label="Room Media Players">
+              <div class="m3-seg-tabs media-switcher-tabs" role="tablist" aria-label="Room Media Players">
                 ${room.allMedia.map(
                   (mp) => html`
                     <button
@@ -1006,62 +1006,66 @@ class PassableRoomCard extends LitElement {
             </button>
           </div>
 
-          <div class="media-extras">
-            ${media.canRadioMix
-              ? html`
-                  <button
-                    type="button"
-                    class="m3-pill compact-pill"
-                    title="Start Radio & Similar Music Mix"
-                    @click=${(e) => this._startRadioMix(media, e)}
-                  >
-                    <ha-ripple></ha-ripple>
-                    <ha-icon icon="mdi:radio-tower"></ha-icon>
-                    <span>Radio Mix</span>
-                  </button>
-                `
-              : nothingTemplate}
+          ${media.canRadioMix || media.speakerSettings.hasAny
+            ? html`
+                <div class="media-extras">
+                  ${media.canRadioMix
+                    ? html`
+                        <button
+                          type="button"
+                          class="m3-pill compact-pill"
+                          title="Start Radio & Similar Music Mix"
+                          @click=${(e) => this._startRadioMix(media, e)}
+                        >
+                          <ha-ripple></ha-ripple>
+                          <ha-icon icon="mdi:radio-tower"></ha-icon>
+                          <span>Radio Mix</span>
+                        </button>
+                      `
+                    : nothingTemplate}
 
-            ${media.speakerSettings.hasAny
-              ? html`
-                  <button
-                    type="button"
-                    class="m3-pill compact-pill ${this._speakerSettingsOpen ? "primary" : ""}"
-                    title="Speaker Settings"
-                    @click=${(e) => {
-                      e.stopPropagation();
-                      this._speakerSettingsOpen = !this._speakerSettingsOpen;
-                    }}
-                  >
-                    <ha-ripple></ha-ripple>
-                    <ha-icon icon="mdi:tune-vertical"></ha-icon>
-                    <span>Speaker</span>
-                  </button>
-                `
-              : nothingTemplate}
+                  ${media.speakerSettings.hasAny
+                    ? html`
+                        <button
+                          type="button"
+                          class="m3-pill compact-pill ${this._speakerSettingsOpen ? "primary" : ""}"
+                          title="Speaker Settings"
+                          @click=${(e) => {
+                            e.stopPropagation();
+                            this._speakerSettingsOpen = !this._speakerSettingsOpen;
+                          }}
+                        >
+                          <ha-ripple></ha-ripple>
+                          <ha-icon icon="mdi:tune-vertical"></ha-icon>
+                          <span>Speaker</span>
+                        </button>
+                      `
+                    : nothingTemplate}
+                </div>
+              `
+            : nothingTemplate}
 
-            ${media.sourceList.length > 0
-              ? html`
-                  <select
-                    class="media-source-select"
-                    aria-label="Select Source"
-                    .value=${media.currentSource}
-                    @change=${(e) => this._mediaAction(media, "select_source", { source: e.target.value }, e)}
-                  >
-                    <option value="" disabled>Source</option>
-                    ${media.sourceList.map(
-                      (src) => html`<option value="${src}" ?selected=${src === media.currentSource}>${src}</option>`
-                    )}
-                  </select>
-                `
-              : nothingTemplate}
-          </div>
+          ${media.sourceList.length > 0
+            ? html`
+                <select
+                  class="media-source-select"
+                  aria-label="Select Source"
+                  .value=${media.currentSource}
+                  @change=${(e) => this._mediaAction(media, "select_source", { source: e.target.value }, e)}
+                >
+                  <option value="" disabled>Source</option>
+                  ${media.sourceList.map(
+                    (src) => html`<option value="${src}" ?selected=${src === media.currentSource}>${src}</option>`
+                  )}
+                </select>
+              `
+            : nothingTemplate}
         </div>
 
         <!-- M3 Expressive Volume Slider -->
         ${volPct != null
           ? html`
-              <div class="slider-row">
+              <div class="slider-row media-vol-row">
                 <button
                   type="button"
                   class="m3-circle-btn sm"
@@ -1305,16 +1309,17 @@ class PassableRoomCard extends LitElement {
                         </div>
                         ${pinnedLights.length > 0
                           ? html`
-                              <div class="chip-wrap">
+                              <div class="lights-quick-list">
                                 ${pinnedLights.map(
                                   (l) => html`
                                     <button
                                       type="button"
-                                      class="m3-pill compact-pill ${l.on ? "lights-on" : ""}"
+                                      class="m3-pill compact-pill light-quick-row ${l.on ? "lights-on" : ""}"
                                       @click=${(e) => this._toggleSingleLight(l, e)}
                                     >
                                       <ha-ripple></ha-ripple>
-                                      <span>${l.name}${l.on && l.supportsDimming ? ` · ${l.brightness}%` : ""}</span>
+                                      <span class="light-quick-name">${l.name}</span>
+                                      <span class="light-quick-state">${l.on ? (l.supportsDimming ? `${l.brightness}%` : "On") : "Off"}</span>
                                     </button>
                                   `
                                 )}
@@ -1400,6 +1405,7 @@ class PassableRoomCard extends LitElement {
         ${room.presence || (room.primaryMedia && room.locks.length > 0) || room.contacts.length > 0 || room.safety.length > 0
           ? html`
               <div class="m3-tile status-footer-tile">
+                <span class="tile-kicker">Room Status</span>
                 <div class="chip-wrap">
                   ${room.presence
                     ? html`
@@ -2026,20 +2032,20 @@ class PassableRoomCard extends LitElement {
       }
 
       .env-strip { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
-      .env-metrics { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
-      .env-item { display: flex; align-items: center; gap: 8px; }
+      .env-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 12px; flex: 1; width: 100%; align-items: center; }
+      .env-item { display: flex; align-items: center; justify-content: center; gap: 8px; }
       .env-icon { --mdc-icon-size: 20px; }
       .env-icon.info { color: var(--m3-info); }
       .env-icon.amber { color: var(--m3-light-amber); }
       .env-label { font-size: 12px; color: var(--m3-on-surface-variant); font-weight: 600; }
       .env-val { font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; }
 
-      .expanded-grid { display: grid; gap: 12px; align-items: start; }
+      .expanded-grid { display: grid; gap: 12px; align-items: stretch; }
       .expanded-grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .expanded-grid.cols-1 { grid-template-columns: 1fr; }
       @container (max-width: 560px) { .expanded-grid.cols-2 { grid-template-columns: 1fr; } }
 
-      .lights-tile, .media-tile, .locks-tile { display: flex; flex-direction: column; gap: 12px; }
+      .lights-tile, .media-tile, .locks-tile { display: flex; flex-direction: column; gap: 12px; height: 100%; box-sizing: border-box; }
       .tile-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
       .tile-title-row { display: flex; align-items: center; gap: 8px; }
       .tile-icon { --mdc-icon-size: 20px; color: var(--m3-on-surface-variant); }
@@ -2048,7 +2054,28 @@ class PassableRoomCard extends LitElement {
       .tile-heading { font-size: 14px; font-weight: 700; color: var(--m3-on-surface); }
       .tile-heading.excluded { text-decoration: line-through; opacity: 0.6; }
 
-      .light-controls-header { display: flex; align-items: center; gap: 6px; }
+      .light-controls-header { display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 8px; }
+      .lights-quick-list { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+      .light-quick-row {
+        width: 100%;
+        justify-content: space-between;
+        text-align: left;
+        padding: 7px 12px;
+        min-height: 36px;
+        box-sizing: border-box;
+      }
+      .light-quick-name {
+        min-width: 0;
+        flex: 1;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .light-quick-state {
+        flex-shrink: 0;
+        font-variant-numeric: tabular-nums;
+        opacity: 0.9;
+      }
 
       /* M3 EXPRESSIVE SLIDER TRACK (Exact match to passable-lighting-card.js) */
       .slider-row { display: flex; align-items: center; gap: 10px; }
@@ -2153,6 +2180,21 @@ class PassableRoomCard extends LitElement {
       .ind-name { width: 124px; justify-content: flex-start; flex-shrink: 0; }
 
       /* MEDIA TILE */
+      .media-switcher-tabs {
+        display: flex;
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        scrollbar-width: none;
+        width: 100%;
+        gap: 2px;
+      }
+      .media-switcher-tabs::-webkit-scrollbar { display: none; }
+      .media-switcher-tabs .m3-seg-tab {
+        flex: 0 0 auto;
+        white-space: nowrap;
+        min-height: 34px;
+        padding: 6px 12px;
+      }
       .media-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
       .media-info { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
       .media-text { min-width: 0; flex: 1; }
@@ -2160,25 +2202,39 @@ class PassableRoomCard extends LitElement {
       .media-sub { font-size: 12px; color: var(--m3-on-surface-variant); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .media-actions-row {
         display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 10px;
+        width: 100%;
       }
-      .media-transport { display: flex; align-items: center; gap: 6px; }
-      .media-extras { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+      .media-transport { display: flex; align-items: center; justify-content: center; gap: 12px; width: 100%; }
+      .media-extras {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+        gap: 8px;
+        width: 100%;
+      }
+      .media-extras .m3-pill {
+        width: 100%;
+        justify-content: center;
+        min-height: 34px;
+        box-sizing: border-box;
+      }
       .media-source-select {
-        min-height: 28px;
-        padding: 2px 8px;
-        border-radius: var(--m3-radius-full);
+        width: 100%;
+        min-height: 36px;
+        padding: 6px 12px;
+        border-radius: var(--m3-radius-md);
         border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 55%, transparent);
         background: var(--m3-surface-high);
         color: var(--m3-on-surface);
         font-family: inherit;
-        font-size: 12px;
+        font-size: 12.5px;
         font-weight: 600;
         cursor: pointer;
+        box-sizing: border-box;
       }
+      .media-vol-row { margin-top: auto; }
       .flex-1 { flex: 1; }
 
       .speaker-settings-tray {
@@ -2227,6 +2283,7 @@ class PassableRoomCard extends LitElement {
       .locks-list { display: flex; flex-direction: column; gap: 10px; }
       .lock-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
       .status-footer-tile { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+      .status-footer-tile .chip-wrap { justify-content: flex-end; }
 
       /* M3 EXPRESSIVE POPUP OVERLAY & SHEET (Exact match to passable-safety-card.js) */
       @keyframes ha-popup-backdrop-fade-in { from { opacity: 0; } to { opacity: 1; } }
