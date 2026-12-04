@@ -2,6 +2,17 @@
 
 All notable changes to **Passable Room Card** will be documented in this file.
 
+## [1.1.0] - 2026-12-03
+
+### Changed
+- **Full Material 3 Expressive Parity**:
+  - Upgraded all light, volume, and speaker setting sliders to the Passable M3 Expressive `.slider-track` + `.slider-fill` + vertical bar thumb with real-time `_draggingSliders` feedback (matching `passable-lighting-card`).
+  - Upgraded the modal to `.popup-overlay` / `.popup-content` with spring animations, mobile bottom-sheet support, `<ha-ripple>`, and **left-aligned close (`X`) button** (matching `passable-safety-card`).
+  - Upgraded modal tabs and Group/Individual light toggles to connected M3 Expressive `.popup-tab` / `.m3-seg-tab` button groups.
+- **Rich Media Player Controls** (leveraging `passable-media-player-card`):
+  - Fixed grid alignment (`align-items: start`) to eliminate blank space.
+  - Added **Radio Mix** (`music_assistant.play_media` with `radio_mode: true`), **Source** selector, **Mute** toggle, multi-player switcher chips, and an inline **Speaker Settings** tray auto-discovering sibling `number`, `switch`, and `select` audio controls.
+
 ## [1.0.0] - 2026-12-03
 
 ### Added

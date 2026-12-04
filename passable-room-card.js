@@ -1,6 +1,6 @@
 /**
  * Passable Room Card
- * Version: 1.0.0
+ * Version: 1.1.0
  * GitHub: https://github.com/GBear09/passable-room-card
  *
  * Dynamic Home Assistant Room Overview & Control Custom Card.
@@ -8,7 +8,7 @@
  * Compact (with Expanded-in-Popup) or inline Expanded views.
  */
 
-const CARD_VERSION = "1.0.0";
+const CARD_VERSION = "1.1.0";
 
 console.info(
   `%c PASSABLE-ROOM-CARD %c v${CARD_VERSION} IS LOADED `,
@@ -50,14 +50,29 @@ const ROOM_ICON_KEYWORDS = [
   ["porch", "mdi:porch"],
 ];
 
+const KNOWN_SPEAKER_SETTING_SUFFIXES = new Set([
+  "audio_delay", "balance", "bass", "treble", "sub_gain", "subwoofer_gain",
+  "subwoofer_level", "surround_level", "music_surround_level", "dialog_level",
+  "center_level", "height_level", "crossfade", "loudness", "night_sound",
+  "night_mode", "speech_enhancement", "dialog_enhancer", "subwoofer_enabled",
+  "surround_enabled", "surround_music_full_volume", "tv_autoplay",
+  "ungroup_on_autoplay", "touch_controls", "status_light", "bass_boost",
+  "dynamic_volume", "dynamic_eq", "pure_direct", "sound_mode", "equalizer",
+  "eq_preset", "audio_mode", "listening_mode",
+]);
+
 class PassableRoomCard extends LitElement {
   static get properties() {
     return {
       hass: {},
       config: {},
       _modalOpen: { state: true },
+      _modalClosing: { state: true },
       _modalTab: { state: true },
       _lightMode: { state: true },
+      _selectedMediaId: { state: true },
+      _speakerSettingsOpen: { state: true },
+      _draggingSliders: { state: true },
       _toastMessage: { state: true },
       _toastVisible: { state: true },
     };
@@ -66,8 +81,13 @@ class PassableRoomCard extends LitElement {
   constructor() {
     super();
     this._modalOpen = false;
+    this._modalClosing = false;
+    this._closeModalTimer = null;
     this._modalTab = "controls";
     this._lightMode = "group";
+    this._selectedMediaId = null;
+    this._speakerSettingsOpen = false;
+    this._draggingSliders = {};
     this._toastMessage = "";
     this._toastVisible = false;
     this._toastTimer = null;
@@ -129,6 +149,7 @@ class PassableRoomCard extends LitElement {
     super.disconnectedCallback();
     window.removeEventListener("keydown", this._onKeyDown);
     if (this._toastTimer) clearTimeout(this._toastTimer);
+    if (this._closeModalTimer) clearTimeout(this._closeModalTimer);
   }
 
   _showToast(msg) {
@@ -162,13 +183,20 @@ class PassableRoomCard extends LitElement {
 
   _openModal(tab = "controls", ev) {
     if (ev) ev.stopPropagation();
+    if (this._closeModalTimer) clearTimeout(this._closeModalTimer);
+    this._modalClosing = false;
     this._modalTab = tab;
     this._modalOpen = true;
   }
 
   _closeModal(ev) {
     if (ev) ev.stopPropagation();
-    this._modalOpen = false;
+    if (!this._modalOpen || this._modalClosing) return;
+    this._modalClosing = true;
+    this._closeModalTimer = setTimeout(() => {
+      this._modalOpen = false;
+      this._modalClosing = false;
+    }, 160);
   }
 
   _isValidState(stateObj) {
@@ -195,6 +223,100 @@ class PassableRoomCard extends LitElement {
       if (lower.includes(kw)) return icon;
     }
     return "mdi:home-outline";
+  }
+
+  _discoverSpeakerSettings(mediaEntityId, allAreaIds) {
+    const hass = this.hass;
+    const states = hass?.states || {};
+    const entitiesReg = hass?.entities || {};
+    const mediaReg = entitiesReg[mediaEntityId];
+    const mediaState = states[mediaEntityId];
+    const mediaName = this._friendlyName(mediaEntityId, mediaState);
+    const deviceId = mediaReg?.device_id || null;
+
+    const numbers = [];
+    const switches = [];
+    const selects = [];
+
+    const candidateIds = deviceId
+      ? Object.keys(entitiesReg).filter((eid) => {
+          const reg = entitiesReg[eid];
+          return reg && !reg.disabled_by && !reg.hidden && reg.entity_category !== "diagnostic" && reg.device_id === deviceId;
+        })
+      : allAreaIds.filter((eid) => {
+          const suffix = eid.split(".").slice(1).join(".");
+          return Array.from(KNOWN_SPEAKER_SETTING_SUFFIXES).some((s) => suffix.endsWith(`_${s}`) || suffix === s);
+        });
+
+    const cleanLabel = (eid, st) => {
+      let label = this._friendlyName(eid, st);
+      if (mediaName && label.toLowerCase().startsWith(mediaName.toLowerCase())) {
+        const stripped = label.slice(mediaName.length).replace(/^[\s\-:_]+/, "").trim();
+        if (stripped) label = stripped;
+      }
+      return label;
+    };
+
+    candidateIds.forEach((eid) => {
+      const st = states[eid];
+      if (!st || !this._isValidState(st)) return;
+      const domain = eid.split(".")[0];
+      const suffix = eid.split(".").slice(1).join(".");
+      // Exclude unrelated device entities unless on same device & not battery/firmware
+      if (st.attributes?.device_class === "battery" || suffix.includes("firmware") || suffix.includes("update")) return;
+
+      if (domain === "number") {
+        numbers.push({
+          id: eid,
+          label: cleanLabel(eid, st),
+          value: parseFloat(st.state),
+          min: st.attributes?.min ?? 0,
+          max: st.attributes?.max ?? 100,
+          step: st.attributes?.step ?? 1,
+          unit: st.attributes?.unit_of_measurement || "",
+        });
+      } else if (domain === "switch") {
+        switches.push({
+          id: eid,
+          label: cleanLabel(eid, st),
+          on: st.state === "on",
+        });
+      } else if (domain === "select" && Array.isArray(st.attributes?.options)) {
+        selects.push({
+          id: eid,
+          label: cleanLabel(eid, st),
+          value: st.state,
+          options: st.attributes.options,
+        });
+      }
+    });
+
+    return {
+      numbers,
+      switches,
+      selects,
+      hasAny: numbers.length > 0 || switches.length > 0 || selects.length > 0,
+    };
+  }
+
+  _findMusicAssistantEntity(mediaEntityId, allAreaIds) {
+    const hass = this.hass;
+    const entitiesReg = hass?.entities || {};
+    const states = hass?.states || {};
+    const reg = entitiesReg[mediaEntityId];
+    if (reg?.platform === "music_assistant" || /_ma$/i.test(mediaEntityId)) {
+      return mediaEntityId;
+    }
+    // Check sibling entity on same device or `_ma` suffix
+    const maCandidate = `${mediaEntityId}_ma`;
+    if (states[maCandidate]) return maCandidate;
+    if (reg?.device_id) {
+      const sibling = allAreaIds.find(
+        (eid) => eid.startsWith("media_player.") && entitiesReg[eid]?.device_id === reg.device_id && entitiesReg[eid]?.platform === "music_assistant"
+      );
+      if (sibling) return sibling;
+    }
+    return null;
   }
 
   _discoverRoom() {
@@ -228,7 +350,6 @@ class PassableRoomCard extends LitElement {
       });
     }
 
-    // Also ensure explicitly configured override entities are known
     [c.temperature_entity, c.humidity_entity, c.lux_entity, c.presence_entity, c.light_group]
       .filter((eid) => eid && states[eid] && !seen.has(eid))
       .forEach((eid) => {
@@ -238,7 +359,6 @@ class PassableRoomCard extends LitElement {
 
     const activeIds = areaEntityIds.filter((eid) => !excluded.has(eid));
 
-    // Helper to find sibling battery sensor for a device
     const findBatteryForEntity = (entityId) => {
       const reg = entitiesReg[entityId];
       if (!reg?.device_id) return null;
@@ -246,15 +366,13 @@ class PassableRoomCard extends LitElement {
         if (!otherId.startsWith("sensor.")) return false;
         const otherReg = entitiesReg[otherId];
         if (otherReg?.device_id !== reg.device_id) return false;
-        const st = states[otherId];
-        return st?.attributes?.device_class === "battery";
+        return states[otherId]?.attributes?.device_class === "battery";
       });
       if (!batId || !this._isValidState(states[batId])) return null;
       const val = parseFloat(states[batId].state);
       return Number.isFinite(val) ? Math.round(val) : null;
     };
 
-    // Categorize entities
     const lights = [];
     const fans = [];
     const locks = [];
@@ -341,7 +459,7 @@ class PassableRoomCard extends LitElement {
       }
     });
 
-    // Resolve Temperature (override -> area sensor -> climate fallback)
+    // Temperature
     let temperature = null;
     const tempSource = (c.temperature_entity && states[c.temperature_entity]) ||
       tempSensors.find((s) => this._isValidState(s));
@@ -365,7 +483,7 @@ class PassableRoomCard extends LitElement {
       }
     }
 
-    // Resolve Humidity (override -> area sensor -> climate fallback)
+    // Humidity
     let humidity = null;
     const humSource = (c.humidity_entity && states[c.humidity_entity]) ||
       humiditySensors.find((s) => this._isValidState(s));
@@ -381,7 +499,7 @@ class PassableRoomCard extends LitElement {
       }
     }
 
-    // Resolve Illuminance / Lux (override -> area sensor)
+    // Lux
     let lux = null;
     const luxSource = (c.lux_entity && states[c.lux_entity]) ||
       luxSensors.find((s) => this._isValidState(s));
@@ -396,7 +514,7 @@ class PassableRoomCard extends LitElement {
       }
     }
 
-    // Resolve Presence / Occupancy
+    // Presence
     let presence = null;
     if (c.presence_entity && states[c.presence_entity]) {
       const ps = states[c.presence_entity];
@@ -414,13 +532,16 @@ class PassableRoomCard extends LitElement {
       };
     }
 
-    // Prioritize Media Player: playing > paused > buffering > on > idle > standby/off
+    // Media Players (prioritize playing > paused > buffering > on > idle)
     const mediaPriority = { playing: 5, paused: 4, buffering: 3, on: 2, idle: 1 };
     const sortedMedia = [...mediaPlayers].sort(
       (a, b) => (mediaPriority[b.state] || 0) - (mediaPriority[a.state] || 0)
     );
-    const primaryMediaObj = sortedMedia[0] || null;
-    const primaryMedia = primaryMediaObj ? this._buildMediaModel(primaryMediaObj) : null;
+    const allMedia = sortedMedia.map((m) => this._buildMediaModel(m, areaEntityIds));
+    const selectedMedia =
+      (this._selectedMediaId && allMedia.find((m) => m.id === this._selectedMediaId)) ||
+      allMedia[0] ||
+      null;
 
     // Light Summary
     const onLights = lights.filter((l) => l.on);
@@ -450,8 +571,8 @@ class PassableRoomCard extends LitElement {
       lightGroupId: c.light_group && states[c.light_group] ? c.light_group : null,
       fans,
       locks,
-      primaryMedia,
-      allMedia: sortedMedia.map((m) => this._buildMediaModel(m)),
+      primaryMedia: selectedMedia,
+      allMedia,
       contacts,
       openContacts,
       safety,
@@ -462,7 +583,7 @@ class PassableRoomCard extends LitElement {
     };
   }
 
-  _buildMediaModel(st) {
+  _buildMediaModel(st, areaEntityIds) {
     const attrs = st.attributes || {};
     const isTv = attrs.device_class === "tv" || Boolean(attrs.source && !attrs.media_artist);
     const appOrChannel = attrs.app_name || attrs.source || "";
@@ -479,6 +600,10 @@ class PassableRoomCard extends LitElement {
       ? appOrChannel.slice(0, 5).toUpperCase()
       : (isTv ? "TV" : "MEDIA");
 
+    const maEntityId = this._findMusicAssistantEntity(st.entity_id, areaEntityIds);
+    const speakerSettings = this._discoverSpeakerSettings(st.entity_id, areaEntityIds);
+    const sourceList = Array.isArray(attrs.source_list) ? attrs.source_list : [];
+
     return {
       id: st.entity_id,
       name: this._friendlyName(st.entity_id, st),
@@ -488,12 +613,38 @@ class PassableRoomCard extends LitElement {
       isTv,
       title,
       subtitle,
+      rawTitle: attrs.media_title || "",
+      rawArtist: attrs.media_artist || "",
       appOrChannel,
       badgeText,
       artworkUrl,
       volume: attrs.volume_level != null ? Math.round(attrs.volume_level * 100) : null,
       muted: Boolean(attrs.is_volume_muted),
+      sourceList,
+      currentSource: attrs.source || "",
+      maEntityId,
+      canRadioMix: Boolean((maEntityId || this.hass?.services?.music_assistant) && (attrs.media_title || attrs.media_artist)),
+      speakerSettings,
     };
+  }
+
+  // --- Slider Drag Helpers (Matches passable-lighting-card) ---
+  _getSliderValue(key, fallback) {
+    if (this._draggingSliders && this._draggingSliders[key] !== undefined) {
+      return this._draggingSliders[key];
+    }
+    return fallback;
+  }
+
+  _onSliderInput(key, ev) {
+    const val = parseFloat(ev.target.value);
+    this._draggingSliders = { ...this._draggingSliders, [key]: val };
+  }
+
+  _clearSliderDrag(key) {
+    const next = { ...this._draggingSliders };
+    delete next[key];
+    this._draggingSliders = next;
   }
 
   // --- Service Call Actions ---
@@ -506,14 +657,15 @@ class PassableRoomCard extends LitElement {
     this._showToast(`${room.roomName}: Turning ${turnOn ? "on" : "off"} lights`);
   }
 
-  _setGroupBrightness(room, pct) {
+  _onGroupSliderChange(room, ev) {
+    const pct = parseInt(ev.target.value, 10);
+    this._clearSliderDrag("__group__");
     if (!this.hass || room.lights.length === 0) return;
-    const brightnessPct = parseInt(pct, 10);
     const target = room.lightGroupId || room.lights.map((l) => l.id);
-    if (brightnessPct <= 0) {
+    if (pct <= 0) {
       this.hass.callService("light", "turn_off", { entity_id: target });
     } else {
-      this.hass.callService("light", "turn_on", { entity_id: target, brightness_pct: brightnessPct });
+      this.hass.callService("light", "turn_on", { entity_id: target, brightness_pct: pct });
     }
   }
 
@@ -523,13 +675,14 @@ class PassableRoomCard extends LitElement {
     this.hass.callService("light", light.on ? "turn_off" : "turn_on", { entity_id: light.id });
   }
 
-  _setSingleLightBrightness(light, pct) {
+  _onSingleLightSliderChange(light, ev) {
+    const pct = parseInt(ev.target.value, 10);
+    this._clearSliderDrag(light.id);
     if (!this.hass) return;
-    const brightnessPct = parseInt(pct, 10);
-    if (brightnessPct <= 0) {
+    if (pct <= 0) {
       this.hass.callService("light", "turn_off", { entity_id: light.id });
     } else {
-      this.hass.callService("light", "turn_on", { entity_id: light.id, brightness_pct: brightnessPct });
+      this.hass.callService("light", "turn_on", { entity_id: light.id, brightness_pct: pct });
     }
   }
 
@@ -564,6 +717,47 @@ class PassableRoomCard extends LitElement {
     if (ev) ev.stopPropagation();
     if (!this.hass || !media) return;
     this.hass.callService("media_player", service, { entity_id: media.id, ...data });
+  }
+
+  _onVolumeSliderChange(media, ev) {
+    const pct = parseInt(ev.target.value, 10);
+    this._clearSliderDrag(`vol:${media.id}`);
+    if (!this.hass) return;
+    this.hass.callService("media_player", "volume_set", {
+      entity_id: media.id,
+      volume_level: pct / 100,
+    });
+  }
+
+  _startRadioMix(media, ev) {
+    if (ev) ev.stopPropagation();
+    if (!this.hass || !media) return;
+    const seed = media.rawTitle || media.rawArtist;
+    if (!seed) {
+      this._showToast("Play a track or artist first to start Radio Mix");
+      return;
+    }
+    const mediaType = media.rawTitle ? "track" : "artist";
+    const targetId = media.maEntityId || media.id;
+    this.hass.callService(
+      "music_assistant",
+      "play_media",
+      {
+        media_id: seed,
+        media_type: mediaType,
+        radio_mode: true,
+        enqueue: "replace_next",
+      },
+      { entity_id: targetId }
+    );
+    this._showToast(`Starting Radio Mix from "${seed}"`);
+  }
+
+  _onSettingNumberChange(num, ev) {
+    const val = parseFloat(ev.target.value);
+    this._clearSliderDrag(`num:${num.id}`);
+    if (!this.hass) return;
+    this.hass.callService("number", "set_value", { entity_id: num.id, value: val });
   }
 
   _renderMediaThumb(media, compact = false) {
@@ -627,6 +821,7 @@ class PassableRoomCard extends LitElement {
               aria-label="Open ${room.roomName} Details"
               @click=${(e) => this._openModal("controls", e)}
             >
+              <ha-ripple></ha-ripple>
               <ha-icon icon="mdi:tune-variant"></ha-icon>
             </button>
           </div>
@@ -639,6 +834,7 @@ class PassableRoomCard extends LitElement {
                     class="m3-pill ${anyLights ? "lights-on" : ""}"
                     @click=${(e) => this._toggleAllLights(room, e)}
                   >
+                    <ha-ripple></ha-ripple>
                     <ha-icon icon="${anyLights ? "mdi:lightbulb-on" : "mdi:lightbulb-outline"}"></ha-icon>
                     <span>
                       ${anyLights
@@ -656,6 +852,7 @@ class PassableRoomCard extends LitElement {
                   class="m3-pill ${lk.locked ? "good" : "warn"}"
                   @click=${(e) => this._toggleLock(lk, e)}
                 >
+                  <ha-ripple></ha-ripple>
                   <ha-icon icon="${lk.locked ? "mdi:lock" : "mdi:lock-open-variant"}"></ha-icon>
                   <span>${lk.name}: ${lk.locked ? "Locked" : "Unlocked"}</span>
                 </button>
@@ -669,6 +866,7 @@ class PassableRoomCard extends LitElement {
                     class="m3-pill ${primaryFan.on ? "primary" : ""}"
                     @click=${(e) => this._cycleFan(primaryFan, e)}
                   >
+                    <ha-ripple></ha-ripple>
                     <ha-icon icon="mdi:fan"></ha-icon>
                     <span>${primaryFan.on ? `Fan ${primaryFan.percentage}%` : "Fan Off"}</span>
                   </button>
@@ -682,6 +880,7 @@ class PassableRoomCard extends LitElement {
                     class="m3-pill media-pill ${room.primaryMedia.playing ? "primary" : ""}"
                     @click=${(e) => this._mediaAction(room.primaryMedia, "media_play_pause", {}, e)}
                   >
+                    <ha-ripple></ha-ripple>
                     ${this._renderMediaThumb(room.primaryMedia, true)}
                     <ha-icon icon="${room.primaryMedia.playing ? "mdi:pause" : "mdi:play"}"></ha-icon>
                     <span class="pill-truncate">
@@ -702,6 +901,7 @@ class PassableRoomCard extends LitElement {
                     class="m3-pill danger"
                     @click=${(e) => this._openModal("controls", e)}
                   >
+                    <ha-ripple></ha-ripple>
                     <ha-icon icon="mdi:shield-alert"></ha-icon>
                     <span>Safety Alert</span>
                   </button>
@@ -713,6 +913,7 @@ class PassableRoomCard extends LitElement {
                       class="m3-pill warn"
                       @click=${(e) => this._openModal("controls", e)}
                     >
+                      <ha-ripple></ha-ripple>
                       <ha-icon icon="mdi:window-open-variant"></ha-icon>
                       <span>${room.openContacts.length} Open</span>
                     </button>
@@ -724,14 +925,262 @@ class PassableRoomCard extends LitElement {
     `;
   }
 
-  _renderExpandedBody(room, inModal = false) {
+  _renderMediaTile(room) {
+    const media = room.primaryMedia;
+    if (!media) return nothingTemplate;
+    const volPct = media.volume != null ? Math.round(this._getSliderValue(`vol:${media.id}`, media.volume)) : null;
+
+    return html`
+      <div class="m3-tile ${media.playing ? "media-active" : ""} media-tile">
+        ${room.allMedia.length > 1
+          ? html`
+              <div class="m3-seg-tabs" role="tablist" aria-label="Room Media Players">
+                ${room.allMedia.map(
+                  (mp) => html`
+                    <button
+                      type="button"
+                      class="m3-seg-tab ${mp.id === media.id ? "active-tab" : ""}"
+                      @click=${() => {
+                        this._selectedMediaId = mp.id;
+                        this._speakerSettingsOpen = false;
+                      }}
+                    >
+                      <ha-ripple></ha-ripple>
+                      <span>${mp.name}</span>
+                    </button>
+                  `
+                )}
+              </div>
+            `
+          : nothingTemplate}
+
+        <div class="media-top">
+          <div class="media-info clickable" @click=${(e) => this._openMoreInfo(media.id, e)}>
+            ${this._renderMediaThumb(media, false)}
+            <div class="media-text">
+              <div class="media-title">${media.title}</div>
+              <div class="media-sub">${media.subtitle}</div>
+              ${media.appOrChannel && !media.isTv
+                ? html`<div class="media-sub">${media.appOrChannel}</div>`
+                : nothingTemplate}
+            </div>
+          </div>
+
+          <span class="m3-pill compact-pill ${media.playing ? "primary" : ""}" @click=${(e) => this._openMoreInfo(media.id, e)}>
+            <span>${media.state}</span>
+          </span>
+        </div>
+
+        <!-- Transport + Radio Mix + Speaker Settings -->
+        <div class="media-actions-row">
+          <div class="media-transport">
+            <button
+              type="button"
+              class="m3-circle-btn sm"
+              aria-label="Previous"
+              title="Previous"
+              @click=${(e) => this._mediaAction(media, "media_previous_track", {}, e)}
+            >
+              <ha-ripple></ha-ripple>
+              <ha-icon icon="mdi:skip-previous"></ha-icon>
+            </button>
+            <button
+              type="button"
+              class="m3-circle-btn ${media.playing ? "active" : ""}"
+              aria-label="Play or Pause"
+              title="Play / Pause"
+              @click=${(e) => this._mediaAction(media, "media_play_pause", {}, e)}
+            >
+              <ha-ripple></ha-ripple>
+              <ha-icon icon="${media.playing ? "mdi:pause" : "mdi:play"}"></ha-icon>
+            </button>
+            <button
+              type="button"
+              class="m3-circle-btn sm"
+              aria-label="Next"
+              title="Next"
+              @click=${(e) => this._mediaAction(media, "media_next_track", {}, e)}
+            >
+              <ha-ripple></ha-ripple>
+              <ha-icon icon="mdi:skip-next"></ha-icon>
+            </button>
+          </div>
+
+          <div class="media-extras">
+            ${media.canRadioMix
+              ? html`
+                  <button
+                    type="button"
+                    class="m3-pill compact-pill"
+                    title="Start Radio & Similar Music Mix"
+                    @click=${(e) => this._startRadioMix(media, e)}
+                  >
+                    <ha-ripple></ha-ripple>
+                    <ha-icon icon="mdi:radio-tower"></ha-icon>
+                    <span>Radio Mix</span>
+                  </button>
+                `
+              : nothingTemplate}
+
+            ${media.speakerSettings.hasAny
+              ? html`
+                  <button
+                    type="button"
+                    class="m3-pill compact-pill ${this._speakerSettingsOpen ? "primary" : ""}"
+                    title="Speaker Settings"
+                    @click=${(e) => {
+                      e.stopPropagation();
+                      this._speakerSettingsOpen = !this._speakerSettingsOpen;
+                    }}
+                  >
+                    <ha-ripple></ha-ripple>
+                    <ha-icon icon="mdi:tune-vertical"></ha-icon>
+                    <span>Speaker</span>
+                  </button>
+                `
+              : nothingTemplate}
+
+            ${media.sourceList.length > 0
+              ? html`
+                  <select
+                    class="media-source-select"
+                    aria-label="Select Source"
+                    .value=${media.currentSource}
+                    @change=${(e) => this._mediaAction(media, "select_source", { source: e.target.value }, e)}
+                  >
+                    <option value="" disabled>Source</option>
+                    ${media.sourceList.map(
+                      (src) => html`<option value="${src}" ?selected=${src === media.currentSource}>${src}</option>`
+                    )}
+                  </select>
+                `
+              : nothingTemplate}
+          </div>
+        </div>
+
+        <!-- M3 Expressive Volume Slider -->
+        ${volPct != null
+          ? html`
+              <div class="slider-row">
+                <button
+                  type="button"
+                  class="m3-circle-btn sm"
+                  aria-label="Mute or Unmute"
+                  @click=${(e) => this._mediaAction(media, "volume_mute", { is_volume_muted: !media.muted }, e)}
+                >
+                  <ha-ripple></ha-ripple>
+                  <ha-icon icon="${media.muted ? "mdi:volume-off" : "mdi:volume-high"}"></ha-icon>
+                </button>
+                <div class="slider-track">
+                  <div class="slider-fill primary" style="width:${media.muted ? 0 : volPct}%;"></div>
+                  <input
+                    type="range"
+                    min="0"
+                    max="100"
+                    .value=${String(media.muted ? 0 : volPct)}
+                    class="dimmer-range primary"
+                    aria-label="Media Volume"
+                    @input=${(e) => this._onSliderInput(`vol:${media.id}`, e)}
+                    @change=${(e) => this._onVolumeSliderChange(media, e)}
+                  />
+                </div>
+                <span class="slider-val">${media.muted ? "Muted" : `${volPct}%`}</span>
+              </div>
+            `
+          : nothingTemplate}
+
+        <!-- Inline Speaker Settings Tray (from passable-media-player-card) -->
+        ${this._speakerSettingsOpen && media.speakerSettings.hasAny
+          ? html`
+              <div class="speaker-settings-tray">
+                <div class="tray-title">Speaker Settings</div>
+                ${media.speakerSettings.numbers.map((num) => {
+                  const curVal = this._getSliderValue(`num:${num.id}`, num.value);
+                  const pct = num.max > num.min
+                    ? Math.max(0, Math.min(100, ((curVal - num.min) / (num.max - num.min)) * 100))
+                    : 0;
+                  return html`
+                    <div class="slider-row">
+                      <span class="slider-label wide">${num.label}</span>
+                      <div class="slider-track small-flex">
+                        <div class="slider-fill primary" style="width:${pct}%;"></div>
+                        <input
+                          type="range"
+                          min="${num.min}"
+                          max="${num.max}"
+                          step="${num.step}"
+                          .value=${String(curVal)}
+                          class="dimmer-range primary"
+                          aria-label="${num.label}"
+                          @input=${(e) => this._onSliderInput(`num:${num.id}`, e)}
+                          @change=${(e) => this._onSettingNumberChange(num, e)}
+                        />
+                      </div>
+                      <span class="slider-val">${curVal}${num.unit}</span>
+                    </div>
+                  `;
+                })}
+
+                ${media.speakerSettings.switches.length > 0
+                  ? html`
+                      <div class="chip-wrap">
+                        ${media.speakerSettings.switches.map(
+                          (sw) => html`
+                            <button
+                              type="button"
+                              class="m3-pill compact-pill ${sw.on ? "primary" : ""}"
+                              @click=${(e) => {
+                                e.stopPropagation();
+                                this.hass.callService("switch", "toggle", { entity_id: sw.id });
+                              }}
+                            >
+                              <ha-ripple></ha-ripple>
+                              <span>${sw.label}: ${sw.on ? "On" : "Off"}</span>
+                            </button>
+                          `
+                        )}
+                      </div>
+                    `
+                  : nothingTemplate}
+
+                ${media.speakerSettings.selects.map(
+                  (sel) => html`
+                    <div class="select-row">
+                      <span class="slider-label wide">${sel.label}</span>
+                      <select
+                        class="media-source-select flex-1"
+                        .value=${sel.value}
+                        @change=${(e) => {
+                          e.stopPropagation();
+                          this.hass.callService("select", "select_option", {
+                            entity_id: sel.id,
+                            option: e.target.value,
+                          });
+                        }}
+                      >
+                        ${sel.options.map(
+                          (opt) => html`<option value="${opt}" ?selected=${opt === sel.value}>${opt}</option>`
+                        )}
+                      </select>
+                    </div>
+                  `
+                )}
+              </div>
+            `
+          : nothingTemplate}
+      </div>
+    `;
+  }
+
+  _renderExpandedBody(room) {
     const anyLights = room.onLights.length > 0;
     const pinnedLights = room.lights.filter((l) => l.pinned);
     const primaryFan = room.fans[0] || null;
     const hasEnv = Boolean(room.temperature || room.humidity || room.lux || primaryFan);
+    const groupPct = Math.round(this._getSliderValue("__group__", anyLights ? room.avgBrightness : 0));
 
     return html`
-      <div class="expanded-body ${inModal ? "in-modal" : ""}">
+      <div class="expanded-body">
         ${hasEnv
           ? html`
               <div class="m3-tile env-strip">
@@ -778,6 +1227,7 @@ class PassableRoomCard extends LitElement {
                         class="m3-pill ${primaryFan.on ? "primary" : ""}"
                         @click=${(e) => this._cycleFan(primaryFan, e)}
                       >
+                        <ha-ripple></ha-ripple>
                         <ha-icon icon="mdi:fan"></ha-icon>
                         <span>${primaryFan.name}: ${primaryFan.on ? `${primaryFan.percentage}%` : "Off"}</span>
                       </button>
@@ -805,23 +1255,32 @@ class PassableRoomCard extends LitElement {
                     </div>
 
                     <div class="light-controls-header">
-                      <div class="seg-group" role="group" aria-label="Light Dimming Mode">
+                      <div class="m3-seg-tabs" role="group" aria-label="Light Dimming Mode">
                         <button
                           type="button"
-                          class="seg-btn ${this._lightMode === "group" ? "active" : ""}"
+                          class="m3-seg-tab ${this._lightMode === "group" ? "active-tab" : ""}"
                           @click=${() => { this._lightMode = "group"; }}
-                        >Group</button>
+                        >
+                          <ha-ripple></ha-ripple>
+                          <span>Group</span>
+                        </button>
                         <button
                           type="button"
-                          class="seg-btn ${this._lightMode === "individual" ? "active" : ""}"
+                          class="m3-seg-tab ${this._lightMode === "individual" ? "active-tab" : ""}"
                           @click=${() => { this._lightMode = "individual"; }}
-                        >Individual</button>
+                        >
+                          <ha-ripple></ha-ripple>
+                          <span>Individual</span>
+                        </button>
                       </div>
                       <button
                         type="button"
                         class="m3-pill compact-pill ${anyLights ? "lights-on" : ""}"
                         @click=${(e) => this._toggleAllLights(room, e)}
-                      >${anyLights ? "Off" : "On"}</button>
+                      >
+                        <ha-ripple></ha-ripple>
+                        <span>${anyLights ? "Off" : "On"}</span>
+                      </button>
                     </div>
                   </div>
 
@@ -829,16 +1288,20 @@ class PassableRoomCard extends LitElement {
                     ? html`
                         <div class="slider-row">
                           <span class="slider-label">Group</span>
-                          <input
-                            type="range"
-                            min="0"
-                            max="100"
-                            .value=${String(anyLights ? room.avgBrightness : 0)}
-                            class="m3-slider amber"
-                            aria-label="Room Group Brightness"
-                            @change=${(e) => this._setGroupBrightness(room, e.target.value)}
-                          />
-                          <span class="slider-val">${anyLights ? room.avgBrightness : 0}%</span>
+                          <div class="slider-track">
+                            <div class="slider-fill master" style="width:${groupPct}%;"></div>
+                            <input
+                              type="range"
+                              min="0"
+                              max="100"
+                              .value=${String(groupPct)}
+                              class="dimmer-range"
+                              aria-label="Room Group Brightness"
+                              @input=${(e) => this._onSliderInput("__group__", e)}
+                              @change=${(e) => this._onGroupSliderChange(room, e)}
+                            />
+                          </div>
+                          <span class="slider-val ${anyLights ? "lit" : ""}">${anyLights ? `${groupPct}%` : "Off"}</span>
                         </div>
                         ${pinnedLights.length > 0
                           ? html`
@@ -850,6 +1313,7 @@ class PassableRoomCard extends LitElement {
                                       class="m3-pill compact-pill ${l.on ? "lights-on" : ""}"
                                       @click=${(e) => this._toggleSingleLight(l, e)}
                                     >
+                                      <ha-ripple></ha-ripple>
                                       <span>${l.name}${l.on && l.supportsDimming ? ` · ${l.brightness}%` : ""}</span>
                                     </button>
                                   `
@@ -860,33 +1324,39 @@ class PassableRoomCard extends LitElement {
                       `
                     : html`
                         <div class="individual-lights">
-                          ${room.lights.map(
-                            (l) => html`
+                          ${room.lights.map((l) => {
+                            const lPct = Math.round(this._getSliderValue(l.id, l.on ? l.brightness : 0));
+                            return html`
                               <div class="ind-light-row">
                                 <button
                                   type="button"
                                   class="m3-pill compact-pill ind-name ${l.on ? "lights-on" : ""}"
                                   @click=${(e) => this._toggleSingleLight(l, e)}
                                 >
+                                  <ha-ripple></ha-ripple>
                                   <span class="pill-truncate">${l.name}</span>
                                 </button>
                                 ${l.supportsDimming
                                   ? html`
-                                      <input
-                                        type="range"
-                                        min="0"
-                                        max="100"
-                                        .value=${String(l.on ? l.brightness : 0)}
-                                        class="m3-slider amber"
-                                        aria-label="${l.name} Brightness"
-                                        @change=${(e) => this._setSingleLightBrightness(l, e.target.value)}
-                                      />
-                                      <span class="slider-val">${l.on ? l.brightness : 0}%</span>
+                                      <div class="slider-track">
+                                        <div class="slider-fill" style="width:${lPct}%;"></div>
+                                        <input
+                                          type="range"
+                                          min="0"
+                                          max="100"
+                                          .value=${String(lPct)}
+                                          class="dimmer-range"
+                                          aria-label="${l.name} Brightness"
+                                          @input=${(e) => this._onSliderInput(l.id, e)}
+                                          @change=${(e) => this._onSingleLightSliderChange(l, e)}
+                                        />
+                                      </div>
+                                      <span class="slider-val ${l.on ? "lit" : ""}">${lPct}%</span>
                                     `
                                   : html`<span class="onoff-label">${l.on ? "On" : "Off"}</span>`}
                               </div>
-                            `
-                          )}
+                            `;
+                          })}
                         </div>
                       `}
                 </div>
@@ -894,73 +1364,7 @@ class PassableRoomCard extends LitElement {
             : nothingTemplate}
 
           ${room.primaryMedia
-            ? html`
-                <div class="m3-tile ${room.primaryMedia.playing ? "media-active" : ""} media-tile">
-                  <div class="media-top">
-                    <div class="media-info clickable" @click=${(e) => this._openMoreInfo(room.primaryMedia.id, e)}>
-                      ${this._renderMediaThumb(room.primaryMedia, false)}
-                      <div class="media-text">
-                        <div class="media-title">${room.primaryMedia.title}</div>
-                        <div class="media-sub">${room.primaryMedia.subtitle}</div>
-                        ${room.primaryMedia.appOrChannel && !room.primaryMedia.isTv
-                          ? html`<div class="media-sub">${room.primaryMedia.appOrChannel}</div>`
-                          : nothingTemplate}
-                      </div>
-                    </div>
-
-                    <div class="media-transport">
-                      <button
-                        type="button"
-                        class="m3-circle-btn sm"
-                        aria-label="Previous"
-                        @click=${(e) => this._mediaAction(room.primaryMedia, "media_previous_track", {}, e)}
-                      >
-                        <ha-icon icon="mdi:skip-previous"></ha-icon>
-                      </button>
-                      <button
-                        type="button"
-                        class="m3-circle-btn sm ${room.primaryMedia.playing ? "active" : ""}"
-                        aria-label="Play or Pause"
-                        @click=${(e) => this._mediaAction(room.primaryMedia, "media_play_pause", {}, e)}
-                      >
-                        <ha-icon icon="${room.primaryMedia.playing ? "mdi:pause" : "mdi:play"}"></ha-icon>
-                      </button>
-                      <button
-                        type="button"
-                        class="m3-circle-btn sm"
-                        aria-label="Next"
-                        @click=${(e) => this._mediaAction(room.primaryMedia, "media_next_track", {}, e)}
-                      >
-                        <ha-icon icon="mdi:skip-next"></ha-icon>
-                      </button>
-                    </div>
-                  </div>
-
-                  ${room.primaryMedia.volume != null
-                    ? html`
-                        <div class="slider-row">
-                          <ha-icon class="vol-icon" icon="${room.primaryMedia.muted ? "mdi:volume-off" : "mdi:volume-high"}"></ha-icon>
-                          <input
-                            type="range"
-                            min="0"
-                            max="100"
-                            .value=${String(room.primaryMedia.volume)}
-                            class="m3-slider"
-                            aria-label="Media Volume"
-                            @change=${(e) =>
-                              this._mediaAction(
-                                room.primaryMedia,
-                                "volume_set",
-                                { volume_level: parseInt(e.target.value, 10) / 100 },
-                                e
-                              )}
-                          />
-                          <span class="slider-val">${room.primaryMedia.volume}%</span>
-                        </div>
-                      `
-                    : nothingTemplate}
-                </div>
-              `
+            ? this._renderMediaTile(room)
             : room.locks.length > 0
               ? html`
                   <div class="m3-tile locks-tile">
@@ -980,6 +1384,7 @@ class PassableRoomCard extends LitElement {
                               class="m3-pill ${lk.locked ? "good" : "warn"}"
                               @click=${(e) => this._toggleLock(lk, e)}
                             >
+                              <ha-ripple></ha-ripple>
                               <ha-icon icon="${lk.locked ? "mdi:lock" : "mdi:lock-open-variant"}"></ha-icon>
                               <span>${lk.locked ? "Locked" : "Unlocked"}</span>
                             </button>
@@ -1003,6 +1408,7 @@ class PassableRoomCard extends LitElement {
                           class="m3-pill ${room.presence.occupied ? "good" : ""}"
                           @click=${(e) => this._openMoreInfo(room.presence.id, e)}
                         >
+                          <ha-ripple></ha-ripple>
                           <ha-icon icon="mdi:motion-sensor"></ha-icon>
                           <span>${room.presence.occupied ? "Occupied" : "Clear"}</span>
                         </button>
@@ -1017,6 +1423,7 @@ class PassableRoomCard extends LitElement {
                             class="m3-pill ${lk.locked ? "good" : "warn"}"
                             @click=${(e) => this._toggleLock(lk, e)}
                           >
+                            <ha-ripple></ha-ripple>
                             <ha-icon icon="${lk.locked ? "mdi:lock" : "mdi:lock-open-variant"}"></ha-icon>
                             <span>${lk.name}: ${lk.locked ? "Locked" : "Unlocked"}${lk.battery != null ? ` (${lk.battery}%)` : ""}</span>
                           </button>
@@ -1031,6 +1438,7 @@ class PassableRoomCard extends LitElement {
                         class="m3-pill ${ct.open ? "warn" : ""}"
                         @click=${(e) => this._openMoreInfo(ct.id, e)}
                       >
+                        <ha-ripple></ha-ripple>
                         <ha-icon icon="${ct.deviceClass === "door" ? (ct.open ? "mdi:door-open" : "mdi:door-closed") : (ct.open ? "mdi:window-open-variant" : "mdi:window-closed-variant")}"></ha-icon>
                         <span>${ct.name}: ${ct.open ? "Open" : "Closed"}</span>
                       </button>
@@ -1045,6 +1453,7 @@ class PassableRoomCard extends LitElement {
                         class="m3-pill ${room.hasSafetyAlert ? "danger" : "good"}"
                         @click=${(e) => this._openMoreInfo(room.safety[0].id, e)}
                       >
+                        <ha-ripple></ha-ripple>
                         <ha-icon icon="${room.hasSafetyAlert ? "mdi:shield-alert" : "mdi:shield-check"}"></ha-icon>
                         <span>${room.hasSafetyAlert ? "Safety Alert" : "Safety Clear"}</span>
                       </button>
@@ -1095,6 +1504,7 @@ class PassableRoomCard extends LitElement {
                           title="Toggle All Room Lights"
                           @click=${(e) => this._toggleAllLights(room, e)}
                         >
+                          <ha-ripple></ha-ripple>
                           <ha-icon icon="mdi:power"></ha-icon>
                         </button>
                       `
@@ -1105,6 +1515,7 @@ class PassableRoomCard extends LitElement {
                     title="Auto-Discovered Entities"
                     @click=${(e) => this._openModal("discovery", e)}
                   >
+                    <ha-ripple></ha-ripple>
                     <ha-icon icon="mdi:tune-variant"></ha-icon>
                   </button>
                 </div>
@@ -1113,7 +1524,7 @@ class PassableRoomCard extends LitElement {
           : nothingTemplate}
 
         <div class="card-content ${this.config?.show_header === false ? "no-header" : ""}">
-          ${this._renderExpandedBody(room, false)}
+          ${this._renderExpandedBody(room)}
         </div>
       </ha-card>
     `;
@@ -1122,69 +1533,99 @@ class PassableRoomCard extends LitElement {
   _renderModal(room) {
     if (!this._modalOpen) return nothingTemplate;
     const anyLights = room.onLights.length > 0;
-    const iconWrapClass = room.alertLevel === "danger" ? "alert" : (anyLights ? "lights-on" : "");
+    const badgeTone = room.alertLevel === "danger" ? "danger" : (room.alertLevel === "warn" ? "warning" : (anyLights ? "lights-on" : "safe"));
     const envText = this._formatEnvParts(room);
 
     return html`
-      <div class="m3-modal-backdrop" @click=${(e) => { if (e.target === e.currentTarget) this._closeModal(e); }}>
-        <div class="m3-modal-sheet" role="dialog" aria-modal="true" aria-label="${room.roomName} Room Overview">
-          <div class="modal-header">
-            <div class="header-left">
-              <div class="room-icon-wrap ${iconWrapClass}">
-                <ha-icon icon="${room.roomIcon}"></ha-icon>
+      <div
+        class="popup-overlay ${this._modalClosing ? "closing" : ""}"
+        @click=${(ev) => {
+          if (ev.target === ev.currentTarget) this._closeModal(ev);
+        }}
+      >
+        <div
+          class="popup-content ${this._modalClosing ? "closing" : ""}"
+          role="dialog"
+          aria-modal="true"
+          aria-label="${room.roomName} Room Overview"
+          @click=${(ev) => ev.stopPropagation()}
+        >
+          <div class="drag-handle"></div>
+          <div class="toast ${this._toastVisible ? "show" : ""}" role="status" aria-live="polite">
+            <ha-icon icon="mdi:check-circle" style="--mdc-icon-size:16px;"></ha-icon>
+            <span>${this._toastMessage}</span>
+          </div>
+
+          <!-- Passable M3 Expressive Popup Header (Close X on LEFT) -->
+          <div class="popup-header">
+            <button
+              type="button"
+              class="close-button"
+              @click=${(e) => this._closeModal(e)}
+              aria-label="Close"
+              title="Close"
+            >
+              <ha-ripple></ha-ripple>
+              <ha-icon icon="mdi:close"></ha-icon>
+            </button>
+
+            <div class="popup-header-left">
+              <div class="popup-badge-icon ${badgeTone}">
+                <ha-icon icon="${room.roomIcon}" style="--mdc-icon-size:20px;"></ha-icon>
               </div>
-              <div class="identity-text">
-                <h2 class="title">${room.roomName}</h2>
-                <div class="subtitle">
+              <div class="popup-title-stack">
+                <h3>${room.roomName}</h3>
+                <div class="popup-header-sub">
                   ${envText || `Area: ${room.areaId || "unassigned"}`}
-                  ${room.presence ? ` · ${room.presence.occupied ? "Occupied" : "Clear"}` : ""}
+                  ${room.presence ? ` • ${room.presence.occupied ? "Occupied" : "Clear"}` : ""}
                 </div>
               </div>
             </div>
 
-            <div class="header-right">
-              ${this.config?.navigation_path
-                ? html`
-                    <button
-                      type="button"
-                      class="m3-circle-btn"
-                      title="Open Room Subview"
-                      @click=${(e) => this._navigate(this.config.navigation_path, e)}
-                    >
-                      <ha-icon icon="mdi:open-in-new"></ha-icon>
-                    </button>
-                  `
-                : nothingTemplate}
-              <button
-                type="button"
-                class="m3-circle-btn"
-                aria-label="Close"
-                @click=${(e) => this._closeModal(e)}
-              >
-                <ha-icon icon="mdi:close"></ha-icon>
-              </button>
-            </div>
+            ${this.config?.navigation_path
+              ? html`
+                  <button
+                    type="button"
+                    class="close-button"
+                    title="Open Room Subview"
+                    aria-label="Open Room Subview"
+                    @click=${(e) => this._navigate(this.config.navigation_path, e)}
+                  >
+                    <ha-ripple></ha-ripple>
+                    <ha-icon icon="mdi:open-in-new"></ha-icon>
+                  </button>
+                `
+              : nothingTemplate}
           </div>
 
-          <div class="modal-tabs">
+          <!-- Passable M3 Expressive Connected Tabs -->
+          <div class="popup-tabs" role="tablist">
             <button
               type="button"
-              class="m3-pill compact-pill ${this._modalTab === "controls" ? "primary" : ""}"
+              class="popup-tab ${this._modalTab === "controls" ? "active-tab" : ""}"
               @click=${() => { this._modalTab = "controls"; }}
-            >Room Overview</button>
+            >
+              <ha-ripple></ha-ripple>
+              <ha-icon icon="mdi:view-dashboard-outline"></ha-icon>
+              <span>Room Overview</span>
+            </button>
             <button
               type="button"
-              class="m3-pill compact-pill ${this._modalTab === "discovery" ? "primary" : ""}"
+              class="popup-tab ${this._modalTab === "discovery" ? "active-tab" : ""}"
               @click=${() => { this._modalTab = "discovery"; }}
-            >Auto-Discovered (${room.allDiscoveredIds.length})</button>
+            >
+              <ha-ripple></ha-ripple>
+              <ha-icon icon="mdi:radar"></ha-icon>
+              <span>Auto-Discovered (${room.allDiscoveredIds.length})</span>
+            </button>
           </div>
 
-          <div class="modal-scroll">
+          <div class="modal-scroll-area thin-scroll">
             ${this._modalTab === "controls"
-              ? this._renderExpandedBody(room, true)
+              ? this._renderExpandedBody(room)
               : html`
                   <div class="discovery-list">
-                    <div class="subtitle" style="margin-bottom: 8px;">
+                    <div class="subtitle" style="margin-bottom: 4px;">
                       Entities discovered in area <code>${room.areaId || "none"}</code>. Tap any entity to open Home Assistant details.
                     </div>
                     ${room.allDiscoveredIds.map((eid) => {
@@ -1221,9 +1662,14 @@ class PassableRoomCard extends LitElement {
         ? this._renderExpandedCard(room)
         : this._renderCompact(room)}
       ${this._renderModal(room)}
-      <div class="toast ${this._toastVisible ? "show" : ""}" role="status" aria-live="polite">
-        ${this._toastMessage}
-      </div>
+      ${!this._modalOpen
+        ? html`
+            <div class="toast ${this._toastVisible ? "show" : ""}" role="status" aria-live="polite">
+              <ha-icon icon="mdi:check-circle" style="--mdc-icon-size:16px;"></ha-icon>
+              <span>${this._toastMessage}</span>
+            </div>
+          `
+        : nothingTemplate}
     `;
   }
 
@@ -1274,11 +1720,13 @@ class PassableRoomCard extends LitElement {
         --m3-effects-fast: var(--md-sys-motion-expressive-effects-fast, 150ms cubic-bezier(0.31, 0.94, 0.34, 1.00));
         --m3-effects-default: var(--md-sys-motion-expressive-effects-default, 200ms cubic-bezier(0.34, 0.80, 0.34, 1.00));
 
-        /* Focus */
+        /* State Layers & Focus */
+        --m3-state-hover: color-mix(in srgb, var(--m3-on-surface) 8%, transparent);
+        --m3-state-press: color-mix(in srgb, var(--m3-on-surface) 12%, transparent);
         --m3-focus-ring: var(--wa-focus-ring, 3px solid var(--md-sys-color-secondary, var(--m3-primary)));
       }
 
-      button:focus-visible, input:focus-visible {
+      button:focus-visible, input:focus-visible, select:focus-visible {
         outline: var(--m3-focus-ring);
         outline-offset: 2px;
       }
@@ -1397,6 +1845,8 @@ class PassableRoomCard extends LitElement {
       }
 
       .m3-circle-btn {
+        position: relative;
+        overflow: hidden;
         width: 36px;
         height: 36px;
         border-radius: var(--m3-radius-full);
@@ -1425,6 +1875,8 @@ class PassableRoomCard extends LitElement {
       }
 
       .m3-pill {
+        position: relative;
+        overflow: hidden;
         display: inline-flex;
         align-items: center;
         gap: 6px;
@@ -1473,6 +1925,57 @@ class PassableRoomCard extends LitElement {
         color: var(--m3-on-primary-container);
       }
       .pill-truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 170px; }
+
+      /* M3 EXPRESSIVE CONNECTED SEGMENTED BUTTON GROUP */
+      .m3-seg-tabs {
+        display: inline-flex;
+        gap: 2px;
+        background: transparent;
+      }
+      .m3-seg-tab {
+        position: relative;
+        overflow: hidden;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        min-height: 28px;
+        padding: 4px 10px;
+        border-radius: 8px;
+        background: var(--m3-surface-highest);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 45%, transparent);
+        color: var(--m3-on-surface-variant);
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+        user-select: none;
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast), background var(--m3-effects-fast), color var(--m3-effects-fast), border-color var(--m3-effects-fast);
+      }
+      .m3-seg-tab:first-child {
+        border-start-start-radius: var(--m3-radius-full);
+        border-end-start-radius: var(--m3-radius-full);
+      }
+      .m3-seg-tab:last-child {
+        border-start-end-radius: var(--m3-radius-full);
+        border-end-end-radius: var(--m3-radius-full);
+      }
+      .m3-seg-tab:hover {
+        color: var(--m3-on-surface);
+        background: var(--m3-state-hover);
+      }
+      .m3-seg-tab:active {
+        border-radius: 10px;
+        transform: scale(0.96);
+      }
+      .m3-seg-tab.active-tab {
+        border-radius: var(--m3-radius-full);
+        background: var(--m3-secondary-container);
+        color: var(--m3-on-secondary-container);
+        border-color: color-mix(in srgb, var(--m3-primary) 40%, transparent);
+        font-weight: 700;
+        box-shadow: var(--md-sys-elevation-level1, 0 2px 6px rgba(0, 0, 0, 0.14));
+      }
 
       /* Expanded Header */
       .header {
@@ -1531,12 +2034,12 @@ class PassableRoomCard extends LitElement {
       .env-label { font-size: 12px; color: var(--m3-on-surface-variant); font-weight: 600; }
       .env-val { font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; }
 
-      .expanded-grid { display: grid; gap: 12px; }
+      .expanded-grid { display: grid; gap: 12px; align-items: start; }
       .expanded-grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .expanded-grid.cols-1 { grid-template-columns: 1fr; }
       @container (max-width: 560px) { .expanded-grid.cols-2 { grid-template-columns: 1fr; } }
 
-      .lights-tile, .media-tile, .locks-tile { display: flex; flex-direction: column; justify-content: space-between; gap: 12px; }
+      .lights-tile, .media-tile, .locks-tile { display: flex; flex-direction: column; gap: 12px; }
       .tile-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
       .tile-title-row { display: flex; align-items: center; gap: 8px; }
       .tile-icon { --mdc-icon-size: 20px; color: var(--m3-on-surface-variant); }
@@ -1546,75 +2049,157 @@ class PassableRoomCard extends LitElement {
       .tile-heading.excluded { text-decoration: line-through; opacity: 0.6; }
 
       .light-controls-header { display: flex; align-items: center; gap: 6px; }
-      .seg-group {
-        display: inline-flex;
-        padding: 2px;
-        border-radius: var(--m3-radius-full);
-        background: var(--m3-surface-high);
-        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 55%, transparent);
-      }
-      .seg-btn {
-        border: none;
-        background: transparent;
-        color: var(--m3-on-surface-variant);
-        font-family: inherit;
-        font-size: 12px;
-        font-weight: 700;
-        padding: 4px 10px;
-        border-radius: var(--m3-radius-full);
-        cursor: pointer;
-      }
-      .seg-btn.active {
-        background: var(--m3-primary);
-        color: var(--m3-on-primary);
-      }
 
+      /* M3 EXPRESSIVE SLIDER TRACK (Exact match to passable-lighting-card.js) */
       .slider-row { display: flex; align-items: center; gap: 10px; }
-      .slider-label { font-size: 12px; font-weight: 600; color: var(--m3-on-surface-variant); width: 52px; }
-      .slider-val { font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; width: 38px; text-align: right; }
+      .slider-label { font-size: 12px; font-weight: 600; color: var(--m3-on-surface-variant); width: 48px; flex-shrink: 0; }
+      .slider-label.wide { width: 92px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .slider-val {
+        font-size: 12.5px;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+        color: var(--m3-on-surface-variant);
+        width: 40px;
+        text-align: right;
+        flex-shrink: 0;
+      }
+      .slider-val.lit { color: var(--m3-light-amber); }
       .onoff-label { font-size: 12px; font-weight: 600; color: var(--m3-on-surface-variant); margin-left: auto; }
-      .vol-icon { --mdc-icon-size: 18px; color: var(--m3-on-surface-variant); }
 
-      input[type="range"].m3-slider {
-        -webkit-appearance: none;
-        appearance: none;
+      .slider-track {
+        position: relative;
         flex: 1;
-        min-width: 60px;
-        height: 8px;
-        border-radius: 9999px;
-        background: var(--m3-surface-highest);
-        outline: none;
-        cursor: pointer;
+        min-width: 64px;
+        height: 16px;
+        border-radius: 8px;
+        background: var(--md-sys-color-secondary-container, var(--m3-surface-highest));
+        display: flex;
+        align-items: center;
       }
-      input[type="range"].m3-slider::-webkit-slider-thumb {
+      .slider-track::after {
+        content: "";
+        position: absolute;
+        right: 6px;
+        top: 50%;
+        transform: translateY(-50%);
+        width: 4px;
+        height: 4px;
+        border-radius: 50%;
+        background: var(--m3-primary);
+        pointer-events: none;
+        z-index: 1;
+      }
+      .slider-fill {
+        height: 100%;
+        border-radius: 8px 2px 2px 8px;
+        background: var(--m3-light-amber);
+        pointer-events: none;
+        z-index: 1;
+      }
+      .slider-fill.master {
+        background: linear-gradient(90deg, var(--m3-light-amber), color-mix(in srgb, var(--m3-light-amber) 75%, #fff));
+      }
+      .slider-fill.primary {
+        background: var(--m3-primary);
+      }
+      .dimmer-range {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        margin: 0;
         -webkit-appearance: none;
         appearance: none;
-        width: 18px;
-        height: 18px;
-        border-radius: 9999px;
-        background: var(--m3-primary);
-        border: 2px solid var(--m3-surface-low);
-        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
-        transition: transform var(--m3-spatial-fast);
+        background: transparent;
+        cursor: pointer;
+        z-index: 2;
       }
-      input[type="range"].m3-slider.amber::-webkit-slider-thumb {
+      .dimmer-range::-webkit-slider-thumb {
+        -webkit-appearance: none;
+        appearance: none;
+        width: 4px;
+        height: 26px;
+        border-radius: var(--m3-radius-full);
         background: var(--m3-light-amber);
+        border: none;
+        box-shadow: 0 0 0 3px var(--m3-surface-low);
+        transition: width var(--m3-effects-fast), height var(--m3-effects-fast);
+      }
+      .dimmer-range.primary::-webkit-slider-thumb {
+        background: var(--m3-primary);
+      }
+      .dimmer-range:active::-webkit-slider-thumb {
+        width: 2px;
+        height: 30px;
+      }
+      .dimmer-range::-moz-range-thumb {
+        width: 4px;
+        height: 26px;
+        border-radius: var(--m3-radius-full);
+        background: var(--m3-light-amber);
+        border: none;
+        box-shadow: 0 0 0 3px var(--m3-surface-low);
+      }
+      .dimmer-range.primary::-moz-range-thumb {
+        background: var(--m3-primary);
+      }
+      .dimmer-range:active::-moz-range-thumb {
+        width: 2px;
+        height: 30px;
       }
 
-      .individual-lights { display: flex; flex-direction: column; gap: 8px; }
+      .individual-lights { display: flex; flex-direction: column; gap: 10px; }
       .ind-light-row { display: flex; align-items: center; gap: 10px; }
-      .ind-name { width: 130px; justify-content: flex-start; flex-shrink: 0; }
+      .ind-name { width: 124px; justify-content: flex-start; flex-shrink: 0; }
 
+      /* MEDIA TILE */
       .media-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
       .media-info { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
       .media-text { min-width: 0; flex: 1; }
       .media-title { font-size: 14px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .media-sub { font-size: 12px; color: var(--m3-on-surface-variant); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .media-transport { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+      .media-actions-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .media-transport { display: flex; align-items: center; gap: 6px; }
+      .media-extras { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+      .media-source-select {
+        min-height: 28px;
+        padding: 2px 8px;
+        border-radius: var(--m3-radius-full);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 55%, transparent);
+        background: var(--m3-surface-high);
+        color: var(--m3-on-surface);
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .flex-1 { flex: 1; }
+
+      .speaker-settings-tray {
+        border-top: 1px solid var(--m3-outline-variant);
+        padding-top: 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .tray-title {
+        font-size: 12px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--m3-on-surface-variant);
+      }
+      .select-row { display: flex; align-items: center; gap: 10px; }
 
       .media-thumb {
-        width: 44px;
-        height: 44px;
+        width: 48px;
+        height: 48px;
         border-radius: var(--m3-radius-md);
         object-fit: cover;
         flex-shrink: 0;
@@ -1643,50 +2228,223 @@ class PassableRoomCard extends LitElement {
       .lock-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
       .status-footer-tile { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 
-      /* Modal Sheet */
-      .m3-modal-backdrop {
+      /* M3 EXPRESSIVE POPUP OVERLAY & SHEET (Exact match to passable-safety-card.js) */
+      @keyframes ha-popup-backdrop-fade-in { from { opacity: 0; } to { opacity: 1; } }
+      @keyframes ha-popup-backdrop-fade-out { from { opacity: 1; } to { opacity: 0; } }
+      @keyframes ha-popup-dialog-in {
+        from { opacity: 0; transform: scale(0.94) translateY(10px); }
+        to { opacity: 1; transform: scale(1) translateY(0); }
+      }
+      @keyframes ha-popup-dialog-out {
+        from { opacity: 1; transform: scale(1) translateY(0); }
+        to { opacity: 0; transform: scale(0.96) translateY(8px); }
+      }
+      @keyframes ha-popup-sheet-in {
+        from { opacity: 0; transform: translateY(100%); }
+        to { opacity: 1; transform: translateY(0); }
+      }
+      @keyframes ha-popup-sheet-out {
+        from { opacity: 1; transform: translateY(0); }
+        to { opacity: 0; transform: translateY(100%); }
+      }
+
+      .popup-overlay {
         position: fixed;
         inset: 0;
-        background: rgba(0, 0, 0, 0.56);
-        backdrop-filter: blur(4px);
-        z-index: 9999;
+        background-color: var(--mdc-dialog-scrim-color, var(--dialog-backdrop-background, rgba(0, 0, 0, 0.32)));
+        backdrop-filter: var(--ha-dialog-scrim-backdrop-filter, var(--dialog-backdrop-filter, none));
+        -webkit-backdrop-filter: var(--ha-dialog-scrim-backdrop-filter, var(--dialog-backdrop-filter, none));
         display: flex;
         align-items: center;
         justify-content: center;
         padding: 16px;
+        box-sizing: border-box;
+        overscroll-behavior: contain;
+        z-index: 9999;
+        animation: ha-popup-backdrop-fade-in var(--m3-effects-default) forwards;
       }
-      .m3-modal-sheet {
-        width: 100%;
-        max-width: 680px;
-        max-height: 88vh;
-        border-radius: var(--m3-radius-card);
-        background: var(--ha-card-background, var(--m3-surface-low));
+      .popup-overlay.closing {
+        animation: ha-popup-backdrop-fade-out var(--m3-effects-fast) forwards;
+      }
+      .popup-content {
+        background-color: var(--ha-dialog-surface-background, var(--m3-surface-high));
         color: var(--m3-on-surface);
-        box-shadow: var(--md-sys-elevation-level3, 0 16px 40px rgba(0, 0, 0, 0.35));
-        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 65%, transparent);
+        border: none;
+        border-radius: var(--ha-dialog-border-radius, var(--m3-radius-card));
+        width: 100%;
+        max-width: 620px;
+        max-height: 90vh;
+        padding: 16px 18px 20px;
         display: flex;
         flex-direction: column;
-        overflow: hidden;
+        gap: 10px;
+        box-shadow: var(--md-sys-elevation-level3, 0 16px 40px rgba(0, 0, 0, 0.35));
+        box-sizing: border-box;
+        overscroll-behavior: contain;
+        animation: ha-popup-dialog-in var(--m3-spatial-default) forwards;
       }
-      .modal-header {
-        padding: 14px 16px;
-        border-bottom: 1px solid var(--m3-outline-variant);
+      .popup-content.closing {
+        animation: ha-popup-dialog-out var(--m3-effects-fast) forwards;
+      }
+      .drag-handle { display: none; }
+
+      .popup-header {
         display: flex;
         align-items: center;
-        justify-content: space-between;
+        justify-content: flex-start;
         gap: 10px;
-      }
-      .modal-tabs {
-        padding: 10px 16px;
+        padding-bottom: 10px;
         border-bottom: 1px solid var(--m3-outline-variant);
-        display: flex;
-        gap: 8px;
+        flex-shrink: 0;
       }
-      .modal-scroll {
-        padding: 14px 16px;
+      .popup-header-left {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
+        flex: 1;
+      }
+      .popup-badge-icon {
+        width: 36px;
+        height: 36px;
+        border-radius: var(--m3-radius-md);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+      }
+      .popup-badge-icon.safe { background: color-mix(in srgb, var(--m3-good) 16%, transparent); color: var(--m3-good); }
+      .popup-badge-icon.lights-on { background: color-mix(in srgb, var(--m3-light-amber) 18%, transparent); color: var(--m3-light-amber); }
+      .popup-badge-icon.warning { background: color-mix(in srgb, var(--m3-warn) 18%, transparent); color: var(--m3-warn); }
+      .popup-badge-icon.danger { background: color-mix(in srgb, var(--m3-danger) 20%, transparent); color: var(--m3-danger); }
+
+      .popup-title-stack { min-width: 0; flex: 1; }
+      .popup-title-stack h3 {
+        margin: 0;
+        font-family: var(--ha-font-family-heading, var(--font-family, inherit));
+        font-size: var(--md-sys-typescale-title-large-size, 1.15rem);
+        font-weight: var(--md-sys-typescale-emphasized-title-large-weight, 600);
+        line-height: var(--md-sys-typescale-title-large-line-height, 1.3);
+        color: var(--ha-dialog-header-title-color, var(--m3-on-surface));
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .popup-header-sub {
+        font-size: 12px;
+        color: var(--m3-on-surface-variant);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .close-button {
+        position: relative;
+        overflow: hidden;
+        background: transparent;
+        border: none;
+        width: 40px;
+        height: 40px;
+        padding: 0;
+        border-radius: var(--m3-radius-full);
+        color: var(--m3-on-surface-variant);
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast), background var(--m3-effects-fast), color var(--m3-effects-fast);
+      }
+      .close-button:hover {
+        background-color: var(--m3-state-hover);
+        color: var(--m3-on-surface);
+      }
+      .close-button:active {
+        background-color: var(--m3-state-press);
+        border-radius: var(--m3-radius-md);
+        transform: scale(0.92);
+      }
+      .close-button ha-icon { --mdc-icon-size: 20px; }
+
+      /* M3 EXPRESSIVE POPUP TABS (Exact match to passable-safety-card.js) */
+      .popup-tabs {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        background: transparent;
+        padding: 0;
+        gap: 2px;
+        width: 100%;
+        box-sizing: border-box;
+        flex-shrink: 0;
+      }
+      .popup-tab {
+        position: relative;
+        overflow: hidden;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 3px;
+        padding: 8px 4px;
+        min-height: 40px;
+        border-radius: 8px;
+        background: var(--m3-surface-highest);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 45%, transparent);
+        color: var(--m3-on-surface-variant);
+        font-family: inherit;
+        font-size: 0.75rem;
+        line-height: 1.15;
+        font-weight: 600;
+        text-align: center;
+        cursor: pointer;
+        user-select: none;
+        box-sizing: border-box;
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast), background var(--m3-effects-fast), color var(--m3-effects-fast), border-color var(--m3-effects-fast);
+      }
+      .popup-tab:first-child {
+        border-start-start-radius: var(--m3-radius-full);
+        border-end-start-radius: var(--m3-radius-full);
+      }
+      .popup-tab:last-child {
+        border-start-end-radius: var(--m3-radius-full);
+        border-end-end-radius: var(--m3-radius-full);
+      }
+      .popup-tab ha-icon { --mdc-icon-size: 16px; flex-shrink: 0; }
+      .popup-tab:hover {
+        color: var(--m3-on-surface);
+        background: var(--m3-state-hover);
+      }
+      .popup-tab:active {
+        border-radius: 10px;
+        transform: scale(0.96);
+      }
+      .popup-tab.active-tab {
+        border-radius: var(--m3-radius-full);
+        background: var(--m3-secondary-container);
+        color: var(--m3-on-secondary-container);
+        border-color: color-mix(in srgb, var(--m3-primary) 40%, transparent);
+        font-weight: 700;
+        box-shadow: var(--md-sys-elevation-level1, 0 2px 6px rgba(0, 0, 0, 0.14));
+      }
+      .popup-tab.active-tab ha-icon { color: var(--m3-on-secondary-container); }
+
+      .modal-scroll-area {
         overflow-y: auto;
+        overscroll-behavior: contain;
+        -webkit-overflow-scrolling: touch;
+        touch-action: pan-y;
+        max-height: 64vh;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding-right: 3px;
         container-type: inline-size;
       }
+      .thin-scroll::-webkit-scrollbar { width: 5px; }
+      .thin-scroll::-webkit-scrollbar-thumb {
+        background: color-mix(in srgb, var(--m3-on-surface-variant) 35%, transparent);
+        border-radius: var(--m3-radius-full);
+      }
+
       .discovery-list { display: flex; flex-direction: column; gap: 8px; }
       .discovery-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; }
 
@@ -1706,10 +2464,38 @@ class PassableRoomCard extends LitElement {
         opacity: 0;
         transition: opacity var(--m3-effects-default), transform var(--m3-spatial-fast);
         z-index: 10005;
+        display: flex;
+        align-items: center;
+        gap: 8px;
         max-width: calc(100vw - 32px);
         box-shadow: var(--md-sys-elevation-level3, 0 8px 24px rgba(0, 0, 0, 0.28));
       }
       .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+      @media (max-width: 768px) {
+        .popup-overlay {
+          align-items: flex-end;
+          padding: 0;
+        }
+        .popup-content {
+          width: 100%;
+          max-width: 100%;
+          border-radius: var(--ha-dialog-border-radius, 28px) var(--ha-dialog-border-radius, 28px) 0 0;
+          padding-bottom: max(24px, env(safe-area-inset-bottom, 24px));
+          animation: ha-popup-sheet-in var(--m3-spatial-default) forwards;
+        }
+        .popup-content.closing {
+          animation: ha-popup-sheet-out var(--m3-effects-fast) forwards;
+        }
+        .drag-handle {
+          display: block;
+          width: 36px;
+          height: 4px;
+          border-radius: 2px;
+          background: color-mix(in srgb, var(--m3-on-surface-variant) 40%, transparent);
+          margin: 0 auto 4px;
+        }
+      }
 
       @media (prefers-reduced-motion: reduce) {
         *, *::before, *::after {

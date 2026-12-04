@@ -1,7 +1,7 @@
 # Passable Room Card
 
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://github.com/hacs/default)
-[![version](https://img.shields.io/badge/version-v1.0.0-blue.svg)](https://github.com/GBear09/passable-room-card/releases)
+[![version](https://img.shields.io/badge/version-v1.1.0-blue.svg)](https://github.com/GBear09/passable-room-card/releases)
 [![license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 A dynamic, auto-discovering Room Overview & Control card for Home Assistant aligned with the Passable Material 3 Expressive design system (`passable-safety-card`, `passable-appliance-card`, `passable-hvac-card`, and `passable-status-summary-card`).
@@ -18,7 +18,7 @@ Point the card at any Home Assistant **Area** and it automatically discovers and
   - `layout: "expanded"` renders the full interactive room dashboard directly inline.
 - **Read-Only Environment Telemetry**: Displays Temperature, Humidity (if available), and Illuminance in `lx` (if available) without cluttering the room card with HVAC setpoint controls.
 - **Group & Individual Light Dimming**: Switch seamlessly between **Group** dimming (master brightness slider + pinned quick-toggle chips) and **Individual** per-light toggles & sliders.
-- **Rich Media Now-Playing Bar**: Prioritizes active players and renders album art (`entity_picture`) or TV streaming channel/app badges (`app_name` / `source`), track/show title, artist, transport controls, and a live volume slider.
+- **Rich Media Now-Playing Bar**: Prioritizes active players, supports switching between multiple players in the room, and renders album art (`entity_picture`) or TV streaming channel/app badges (`app_name` / `source`), transport controls, **Radio & Similar Music Mix** (`music_assistant.play_media` with `radio_mode: true`), **Source selector**, **M3 Expressive Volume slider**, and an inline **Speaker Settings** tray (Bass, Treble, Loudness, Night Sound, Speech Enhancement, Sound Mode, etc. auto-discovered on the speaker's device).
 - **Smart Door Locks & Contacts**: Surfaces `lock.*` entities (e.g., Front Door in Front Foyer) with lock/unlock toggles, sibling battery level readout, and warning surface tinting when unlocked or when doors/windows are open.
 - **Full Visual UI Editor**: Configure Area, layout mode, default light control mode, navigation path, and entity overrides (`temperature_entity`, `humidity_entity`, `lux_entity`, `presence_entity`, `light_group`, `pinned_entities`, `exclude_entities`) directly in the Lovelace UI.
 
