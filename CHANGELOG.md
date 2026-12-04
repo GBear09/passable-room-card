@@ -2,7 +2,7 @@
 
 All notable changes to **Passable Room Card** will be documented in this file.
 
-## [1.2.0] - 2026-12-04
+## [1.6.0] - 2026-12-04
 
 ### Changed
 - **`passable-multi-media-player` Visual & Functional Parity**:

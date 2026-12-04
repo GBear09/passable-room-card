@@ -1,6 +1,6 @@
 /**
  * Passable Room Card
- * Version: 1.2.0
+ * Version: 1.6.0
  * GitHub: https://github.com/GBear09/passable-room-card
  *
  * Dynamic Home Assistant Room Overview & Control Custom Card.
@@ -8,7 +8,7 @@
  * Compact (with Expanded-in-Popup) or inline Expanded views.
  */
 
-const CARD_VERSION = "1.2.0";
+const CARD_VERSION = "1.6.0";
 
 console.info(
   `%c PASSABLE-ROOM-CARD %c v${CARD_VERSION} IS LOADED `,
