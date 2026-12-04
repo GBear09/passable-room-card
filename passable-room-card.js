@@ -8,7 +8,7 @@
  * Compact (with Expanded-in-Popup) or inline Expanded views.
  */
 
-const CARD_VERSION = "1.2.2";
+const CARD_VERSION = "1.3.0";
 
 console.info(
   `%c PASSABLE-ROOM-CARD %c v${CARD_VERSION} IS LOADED `,
@@ -114,24 +114,31 @@ class PassableRoomCard extends LitElement {
     }
     this.config = {
       layout: "compact",
+      square_rail_action: "toggle",
+      show_entity_count: false,
       show_header: true,
       default_light_mode: "group",
       exclude_entities: [],
       pinned_entities: [],
       ...config,
     };
+    this.config.square_rail_action = this.config.square_rail_action === "popup" ? "popup" : "toggle";
+    this.config.show_entity_count = Boolean(this.config.show_entity_count);
     this._lightMode = this.config.default_light_mode === "individual" ? "individual" : "group";
   }
 
   getCardSize() {
-    return this.config?.layout === "expanded" ? 5 : 3;
+    if (this.config?.layout === "expanded") return 5;
+    if (this.config?.layout === "square") return 3;
+    return 3;
   }
 
   getGridOptions() {
     const isExpanded = this.config?.layout === "expanded";
+    const isSquare = this.config?.layout === "square";
     return {
       columns: isExpanded ? 12 : 6,
-      min_columns: isExpanded ? 6 : 4,
+      min_columns: isExpanded ? 6 : (isSquare ? 3 : 4),
       rows: "auto",
       min_rows: isExpanded ? 3 : 2,
     };
@@ -633,6 +640,9 @@ class PassableRoomCard extends LitElement {
       });
 
     const activeIds = areaEntityIds.filter((eid) => !excluded.has(eid));
+    const deviceCount = areaId
+      ? Object.values(devicesReg).filter((d) => d && !d.disabled_by && d.area_id === areaId).length
+      : 0;
 
     const findBatteryForEntity = (entityId) => {
       const reg = entitiesReg[entityId];
@@ -853,6 +863,7 @@ class PassableRoomCard extends LitElement {
       safety,
       hasSafetyAlert,
       alertLevel,
+      deviceCount,
       allDiscoveredIds: areaEntityIds,
       excludedSet: excluded,
     };
@@ -1055,6 +1066,140 @@ class PassableRoomCard extends LitElement {
     if (room.humidity) parts.push(`${room.humidity.value}%`);
     if (room.lux) parts.push(`${room.lux.value} ${room.lux.unit}`);
     return parts.join(" · ");
+  }
+
+  _renderSquare(room) {
+    const anyLights = room.onLights.length > 0;
+    const isOccupied = Boolean(room.presence?.occupied);
+    const cardAlertClass = room.alertLevel === "danger" ? "state-alert" : (room.alertLevel === "warn" ? "state-warn" : "");
+    const heroTone = room.alertLevel === "danger" ? "alert" : (anyLights ? "lights-on" : (isOccupied ? "occupied" : ""));
+    const railPopupOnly = this.config?.square_rail_action === "popup";
+    const primaryFan = room.fans[0] || null;
+
+    let badgeVal = null;
+    let badgeTone = "";
+    if (room.hasSafetyAlert || room.openContacts.length > 0) {
+      badgeVal = room.openContacts.length || "!";
+      badgeTone = room.hasSafetyAlert ? "danger" : "warn";
+    } else if (anyLights) {
+      badgeVal = room.onLights.length;
+      badgeTone = "lit";
+    } else if (room.lights.length > 0) {
+      badgeVal = room.lights.length;
+      badgeTone = "neutral";
+    }
+
+    const railItems = [];
+    if (room.lights.length > 0) {
+      railItems.push({
+        key: "lights",
+        icon: anyLights ? "mdi:lightbulb-on" : "mdi:lightbulb-outline",
+        tone: anyLights ? "lit" : "",
+        title: railPopupOnly ? "Room Lights (Open Details)" : (anyLights ? "Turn Off Room Lights" : "Turn On Room Lights"),
+        onClick: (e) => railPopupOnly ? this._openModal("controls", e) : this._toggleAllLights(room, e),
+      });
+    }
+    if (room.primaryMedia) {
+      const m = room.primaryMedia;
+      railItems.push({
+        key: "media",
+        artworkUrl: m.artworkUrl,
+        icon: m.playing ? "mdi:pause" : (m.isTv ? "mdi:television" : "mdi:speaker"),
+        tone: m.playing ? "primary" : "",
+        title: railPopupOnly ? `${m.name} (${m.state})` : `${m.playing ? "Pause" : "Play"} ${m.name}`,
+        onClick: (e) => railPopupOnly ? this._openModal("controls", e) : this._mediaAction(m, "media_play_pause", {}, e),
+      });
+    }
+    if (room.locks.length > 0) {
+      const lk = room.locks[0];
+      railItems.push({
+        key: "lock",
+        icon: lk.locked ? "mdi:lock" : "mdi:lock-open-variant",
+        tone: lk.locked ? "good" : "warn",
+        title: railPopupOnly ? `${lk.name}: ${lk.locked ? "Locked" : "Unlocked"}` : `Toggle ${lk.name}`,
+        onClick: (e) => railPopupOnly ? this._openModal("controls", e) : this._toggleLock(lk, e),
+      });
+    }
+    if (railItems.length < 3 && primaryFan) {
+      railItems.push({
+        key: "fan",
+        icon: "mdi:fan",
+        tone: primaryFan.on ? "primary" : "",
+        title: railPopupOnly ? `${primaryFan.name}` : `Cycle ${primaryFan.name}`,
+        onClick: (e) => railPopupOnly ? this._openModal("controls", e) : this._cycleFan(primaryFan, e),
+      });
+    }
+    if (railItems.length < 3 && (room.hasSafetyAlert || room.openContacts.length > 0)) {
+      railItems.push({
+        key: "alert",
+        icon: room.hasSafetyAlert ? "mdi:shield-alert" : "mdi:window-open-variant",
+        tone: room.hasSafetyAlert ? "danger" : "warn",
+        title: room.hasSafetyAlert ? "Safety Alert" : `${room.openContacts.length} Open`,
+        onClick: (e) => this._openModal("controls", e),
+      });
+    }
+
+    return html`
+      <ha-card
+        class="square-card ${cardAlertClass} ${isOccupied ? "state-occupied" : ""} ${anyLights ? "state-lit" : ""}"
+        @click=${(e) => this._openModal("controls", e)}
+      >
+        <ha-ripple></ha-ripple>
+        <div class="square-wrap">
+          <div class="square-top">
+            <div class="square-title">${room.roomName}</div>
+            ${this.config?.show_entity_count
+              ? html`<div class="square-counts">${room.deviceCount} devices · ${room.allDiscoveredIds.length} entities</div>`
+              : nothingTemplate}
+            ${room.temperature || room.humidity || room.lux
+              ? html`
+                  <div class="square-stats">
+                    ${room.temperature
+                      ? html`<span class="square-stat"><ha-icon icon="mdi:thermometer"></ha-icon>${room.temperature.value.toFixed(1)}${room.temperature.unit}</span>`
+                      : nothingTemplate}
+                    ${room.humidity
+                      ? html`<span class="square-stat"><ha-icon icon="mdi:water-percent"></ha-icon>${room.humidity.value}%</span>`
+                      : nothingTemplate}
+                    ${room.lux
+                      ? html`<span class="square-stat"><ha-icon icon="mdi:brightness-6"></ha-icon>${room.lux.value} ${room.lux.unit}</span>`
+                      : nothingTemplate}
+                  </div>
+                `
+              : nothingTemplate}
+          </div>
+
+          <div class="square-hero ${heroTone}">
+            <ha-icon icon="${room.roomIcon}"></ha-icon>
+            ${badgeVal != null
+              ? html`<span class="square-badge ${badgeTone}">${badgeVal}</span>`
+              : nothingTemplate}
+          </div>
+
+          ${railItems.length > 0
+            ? html`
+                <div class="square-rail">
+                  ${railItems.slice(0, 3).map(
+                    (item) => html`
+                      <button
+                        type="button"
+                        class="square-rail-btn ${item.tone} ${railPopupOnly ? "status-only" : ""}"
+                        title="${item.title}"
+                        aria-label="${item.title}"
+                        @click=${item.onClick}
+                      >
+                        <ha-ripple></ha-ripple>
+                        ${item.artworkUrl
+                          ? html`<img class="square-rail-art" src="${item.artworkUrl}" alt="" />`
+                          : html`<ha-icon icon="${item.icon}"></ha-icon>`}
+                      </button>
+                    `
+                  )}
+                </div>
+              `
+            : nothingTemplate}
+        </div>
+      </ha-card>
+    `;
   }
 
   _renderCompact(room) {
@@ -1947,7 +2092,9 @@ class PassableRoomCard extends LitElement {
     return html`
       ${this.config.layout === "expanded"
         ? this._renderExpandedCard(room)
-        : this._renderCompact(room)}
+        : this.config.layout === "square"
+          ? this._renderSquare(room)
+          : this._renderCompact(room)}
       ${this._renderModal(room)}
       ${!this._modalOpen
         ? html`
@@ -2044,6 +2191,203 @@ class PassableRoomCard extends LitElement {
         display: flex;
         flex-direction: column;
         gap: 12px;
+        container-type: inline-size;
+      }
+      @container (max-width: 240px) {
+        .compact-wrap { padding: 12px; gap: 10px; }
+        .compact-header .m3-circle-btn { display: none; }
+        .room-icon-wrap { width: 38px; height: 38px; --mdc-icon-size: 20px; }
+        .room-title { font-size: 14px; }
+      }
+
+      /* AUTO-SCALING M3E SQUARE TILE LAYOUT */
+      ha-card.square-card {
+        container-type: inline-size;
+        aspect-ratio: 1 / 1;
+        cursor: pointer;
+        position: relative;
+        overflow: hidden;
+      }
+      ha-card.square-card:active {
+        transform: scale(0.985);
+      }
+      ha-card.square-card.state-occupied:not(.state-alert):not(.state-warn) {
+        border-color: color-mix(in srgb, var(--m3-primary) 58%, transparent);
+        box-shadow: 0 0 0 1px color-mix(in srgb, var(--m3-primary) 22%, transparent), var(--md-sys-elevation-level1, 0 2px 8px rgba(0, 0, 0, 0.14));
+      }
+      .square-wrap {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        aspect-ratio: 1 / 1;
+        padding: clamp(10px, 7cqi, 16px);
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        box-sizing: border-box;
+      }
+      .square-top {
+        display: flex;
+        flex-direction: column;
+        gap: clamp(2px, 1.5cqi, 4px);
+        width: calc(100% - clamp(36px, 24cqi, 50px));
+        min-width: 0;
+        z-index: 2;
+      }
+      .square-title {
+        font-family: var(--ha-font-family-heading, var(--font-family, inherit));
+        font-size: clamp(13px, 8.5cqi, 18px);
+        font-weight: 700;
+        line-height: 1.15;
+        color: var(--m3-on-surface);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .square-counts {
+        font-size: clamp(10px, 5.2cqi, 12px);
+        font-weight: 600;
+        color: var(--m3-on-surface-variant);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .square-stats {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: clamp(4px, 2.5cqi, 8px);
+        margin-top: clamp(1px, 1cqi, 3px);
+        font-size: clamp(10.5px, 5.8cqi, 13px);
+        font-weight: 600;
+        color: var(--m3-on-surface-variant);
+        font-variant-numeric: tabular-nums;
+      }
+      .square-stat {
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        white-space: nowrap;
+      }
+      .square-stat ha-icon {
+        --mdc-icon-size: clamp(11px, 6cqi, 14px);
+        opacity: 0.85;
+      }
+      .square-hero {
+        position: relative;
+        width: clamp(58px, 44cqi, 114px);
+        height: clamp(58px, 44cqi, 114px);
+        border-radius: var(--m3-radius-full);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: color-mix(in srgb, var(--m3-on-surface) 7%, transparent);
+        color: color-mix(in srgb, var(--m3-on-surface-variant) 75%, transparent);
+        --mdc-icon-size: clamp(30px, 23cqi, 58px);
+        transition: background var(--m3-effects-default), color var(--m3-effects-default), transform var(--m3-spatial-fast);
+      }
+      .square-hero.occupied {
+        background: color-mix(in srgb, var(--m3-primary) 16%, transparent);
+        color: var(--m3-primary);
+      }
+      .square-hero.lights-on {
+        background: color-mix(in srgb, var(--m3-light-amber) 18%, transparent);
+        color: var(--m3-light-amber);
+      }
+      .square-hero.alert {
+        background: color-mix(in srgb, var(--m3-danger) 18%, transparent);
+        color: var(--m3-danger);
+      }
+      .square-badge {
+        position: absolute;
+        left: 0;
+        bottom: 0;
+        min-width: clamp(18px, 12cqi, 24px);
+        height: clamp(18px, 12cqi, 24px);
+        padding: 0 5px;
+        border-radius: var(--m3-radius-full);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: clamp(10px, 5.5cqi, 12px);
+        font-weight: 800;
+        font-variant-numeric: tabular-nums;
+        box-sizing: border-box;
+        background: var(--m3-surface-highest);
+        color: var(--m3-on-surface);
+        border: 2px solid var(--m3-surface-low);
+      }
+      .square-badge.lit {
+        background: var(--m3-light-amber);
+        color: #111;
+      }
+      .square-badge.warn {
+        background: var(--m3-warn);
+        color: #111;
+      }
+      .square-badge.danger {
+        background: var(--m3-danger);
+        color: #fff;
+      }
+      .square-rail {
+        position: absolute;
+        right: clamp(8px, 5.5cqi, 14px);
+        top: clamp(8px, 5.5cqi, 14px);
+        display: flex;
+        flex-direction: column;
+        gap: clamp(5px, 3cqi, 8px);
+        z-index: 3;
+      }
+      .square-rail-btn {
+        position: relative;
+        overflow: hidden;
+        width: clamp(30px, 21cqi, 42px);
+        height: clamp(30px, 21cqi, 42px);
+        padding: 0;
+        border-radius: var(--m3-radius-full);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 50%, transparent);
+        background: var(--m3-surface-high);
+        color: var(--m3-on-surface-variant);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        --mdc-icon-size: clamp(15px, 10cqi, 20px);
+        transition: transform var(--m3-spatial-fast), background var(--m3-effects-fast), color var(--m3-effects-fast), border-color var(--m3-effects-fast);
+      }
+      .square-rail-btn:active {
+        transform: scale(0.92);
+      }
+      .square-rail-btn.lit {
+        background: color-mix(in srgb, var(--m3-light-amber) 22%, var(--m3-surface));
+        border-color: color-mix(in srgb, var(--m3-light-amber) 55%, transparent);
+        color: var(--m3-light-amber);
+      }
+      .square-rail-btn.primary {
+        background: var(--m3-primary-container);
+        border-color: color-mix(in srgb, var(--m3-primary) 50%, transparent);
+        color: var(--m3-on-primary-container);
+      }
+      .square-rail-btn.good {
+        background: color-mix(in srgb, var(--m3-good) 20%, var(--m3-surface));
+        border-color: color-mix(in srgb, var(--m3-good) 50%, transparent);
+        color: var(--m3-good);
+      }
+      .square-rail-btn.warn {
+        background: color-mix(in srgb, var(--m3-warn) 20%, var(--m3-surface));
+        border-color: color-mix(in srgb, var(--m3-warn) 50%, transparent);
+        color: var(--m3-warn);
+      }
+      .square-rail-btn.danger {
+        background: color-mix(in srgb, var(--m3-danger) 20%, var(--m3-surface));
+        border-color: color-mix(in srgb, var(--m3-danger) 55%, transparent);
+        color: var(--m3-danger);
+      }
+      .square-rail-art {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        border-radius: var(--m3-radius-full);
       }
       .compact-header {
         display: flex;
@@ -2927,7 +3271,8 @@ class PassableRoomCardEditor extends LitElement {
               <div class="field-col">
                 <label class="field-label">Layout Mode</label>
                 <select class="input-select" .value=${c.layout || "compact"} .configValue=${"layout"} @change=${this._valueChanged}>
-                  <option value="compact">Compact (Popup on Click)</option>
+                  <option value="square">Square Tile (Best for Mobile & Grids)</option>
+                  <option value="compact">Compact (Horizontal + Popup)</option>
                   <option value="expanded">Expanded (Inline)</option>
                 </select>
               </div>
@@ -2939,6 +3284,26 @@ class PassableRoomCardEditor extends LitElement {
                 </select>
               </div>
             </div>
+
+            ${(c.layout || "compact") === "square"
+              ? html`
+                  <div class="field-col">
+                    <label class="field-label">Side Icons Tap Action (Square Tile)</label>
+                    <select class="input-select" .value=${c.square_rail_action || "toggle"} .configValue=${"square_rail_action"} @change=${this._valueChanged}>
+                      <option value="toggle">Quick Toggle (Lights / Media / Lock / Fan)</option>
+                      <option value="popup">Status Only (Open Room Popup)</option>
+                    </select>
+                  </div>
+                  <div class="toggle-row">
+                    <span>Show Device & Entity Count (Square Tile)</span>
+                    <ha-switch
+                      .checked=${c.show_entity_count === true}
+                      .configValue=${"show_entity_count"}
+                      @change=${this._valueChanged}
+                    ></ha-switch>
+                  </div>
+                `
+              : ""}
 
             <div class="grid-2">
               <div class="field-col">
