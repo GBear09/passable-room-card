@@ -2,6 +2,17 @@
 
 All notable changes to **Passable Room Card** will be documented in this file.
 
+## [1.8.0] - 2026-12-11
+
+### Added
+- **Presence Summary & 24-Block Activity Timeline**:
+  - Added an inline Material 3 Expressive **Presence Summary** card inside the Room Overview popup (and inline `expanded` layout), inspired by `m3-cards`.
+  - Displays overall room occupancy/presence/motion broken into **24 individual blocks** whose fill intensity scales continuously with the fraction of each block occupied (solid at 100%, proportionally fainter for partial occupancy, neutral when clear), plus live `occupied · for X` / `clear for X` durations and a bottom time axis (`3 h ago` → `now`).
+  - Fetches recorder history efficiently via `history/history_during_period` WebSocket (with REST `history/period` fallback), splices live HA state transitions in real time, and auto-refreshes every 60 seconds while open.
+  - Added a connected M3 quick range switcher (`1h`, `3h`, `6h`, `12h`, `24h`) and interactive hover/tap block tooltips showing exact time windows and occupancy percentages/durations.
+  - When a room has multiple presence, occupancy, or motion sensors, added a clickable **`X/N Sensors`** toggle pill in the Presence header to expand/collapse individual sensor rows with aligned 24-block timelines (tapping any sensor icon/name opens Home Assistant `more-info`).
+  - Added `show_presence_timeline` (default `true`) and `presence_timeline_hours` (default `3`) configuration options to the Visual UI Editor.
+
 ## [1.7.1] - 2026-12-04
 
 ### Fixed

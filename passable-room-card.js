@@ -1,6 +1,6 @@
 /**
  * Passable Room Card
- * Version: 1.7.1
+ * Version: 1.8.0
  * GitHub: https://github.com/GBear09/passable-room-card
  *
  * Dynamic Home Assistant Room Overview & Control Custom Card.
@@ -8,7 +8,7 @@
  * Compact (with Expanded-in-Popup) or inline Expanded views.
  */
 
-const CARD_VERSION = "1.7.1";
+const CARD_VERSION = "1.8.0";
 
 console.info(
   `%c PASSABLE-ROOM-CARD %c v${CARD_VERSION} IS LOADED `,
@@ -79,6 +79,10 @@ function rgbToHsl(r, g, b) {
   return [Math.round(h * 360), Math.round(s * 100), Math.round(l * 100)];
 }
 
+const PRESENCE_BLOCK_COUNT = 24;
+const PRESENCE_RANGE_OPTIONS = [1, 3, 6, 12, 24];
+const PRESENCE_HISTORY_TTL_MS = 45000;
+
 function formatDuration(sec) {
   if (!Number.isFinite(sec) || sec < 0) return "00:00";
   const total = Math.floor(sec);
@@ -88,6 +92,59 @@ function formatDuration(sec) {
   const mm = String(m).padStart(2, "0");
   const ss = String(s).padStart(2, "0");
   return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+function formatPresenceDuration(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return "";
+  const totalMin = Math.floor(ms / 60000);
+  if (totalMin < 1) return "< 1 m";
+  if (totalMin < 60) return `${totalMin} m`;
+  const totalHr = Math.floor(totalMin / 60);
+  const remMin = totalMin % 60;
+  if (totalHr < 24) {
+    return remMin > 0 ? `${totalHr} h ${remMin} m` : `${totalHr} h`;
+  }
+  const days = Math.floor(totalHr / 24);
+  const remHr = totalHr % 24;
+  return remHr > 0 ? `${days} d ${remHr} h` : `${days} d`;
+}
+
+function formatBlockDuration(ms) {
+  if (!Number.isFinite(ms) || ms <= 0) return "0s";
+  const totalSec = Math.round(ms / 1000);
+  if (totalSec < 60) return `${totalSec}s`;
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  if (m < 60) return s > 0 ? `${m}m ${s}s` : `${m}m`;
+  const h = Math.floor(m / 60);
+  const remM = m % 60;
+  return remM > 0 ? `${h}h ${remM}m` : `${h}h`;
+}
+
+function formatClockTime(tsMs) {
+  if (!Number.isFinite(tsMs)) return "";
+  try {
+    return new Date(tsMs).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  } catch (_e) {
+    const d = new Date(tsMs);
+    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  }
+}
+
+function getPresenceAxisLabels(hours) {
+  switch (hours) {
+    case 1: return ["1 h ago", "40 m ago", "20 m ago", "now"];
+    case 6: return ["6 h ago", "4 h ago", "2 h ago", "now"];
+    case 12: return ["12 h ago", "8 h ago", "4 h ago", "now"];
+    case 24: return ["24 h ago", "16 h ago", "8 h ago", "now"];
+    default: return ["3 h ago", "2 h ago", "1 h ago", "now"];
+  }
+}
+
+function isPresenceStateActive(state) {
+  if (state == null) return false;
+  const s = String(state).toLowerCase();
+  return s === "on" || s === "detected" || s === "occupied" || s === "home" || s === "true";
 }
 
 class PassableRoomCard extends LitElement {
@@ -106,6 +163,13 @@ class PassableRoomCard extends LitElement {
       _nowTick: { state: true },
       _toastMessage: { state: true },
       _toastVisible: { state: true },
+      _presenceRangeHours: { state: true },
+      _presenceSensorsExpanded: { state: true },
+      _presenceHistory: { state: true },
+      _presenceHistoryLoading: { state: true },
+      _presenceHistoryError: { state: true },
+      _presenceHoverBlock: { state: true },
+      _presencePinnedBlock: { state: true },
     };
   }
 
@@ -135,6 +199,16 @@ class PassableRoomCard extends LitElement {
     this._toastMessage = "";
     this._toastVisible = false;
     this._toastTimer = null;
+    this._presenceRangeHours = 3;
+    this._presenceSensorsExpanded = false;
+    this._presenceHistory = null;
+    this._presenceHistoryLoading = false;
+    this._presenceHistoryError = false;
+    this._presenceHoverBlock = null;
+    this._presencePinnedBlock = null;
+    this._presenceFetchSeq = 0;
+    this._presenceFetchInFlightKey = null;
+    this._presenceRefreshTimer = null;
     this._onOverlayWheel = this._onOverlayWheel.bind(this);
     this._onOverlayTouchStart = this._onOverlayTouchStart.bind(this);
     this._onOverlayTouchMove = this._onOverlayTouchMove.bind(this);
@@ -152,6 +226,7 @@ class PassableRoomCard extends LitElement {
     if (!config) {
       throw new Error("Invalid configuration");
     }
+    const prevDefaultHours = this.config?.presence_timeline_hours;
     this.config = {
       layout: "compact",
       square_media_style: "split",
@@ -160,6 +235,8 @@ class PassableRoomCard extends LitElement {
       show_discovery_tab: false,
       filter_indicator_lights: true,
       embed_passable_cards: true,
+      show_presence_timeline: true,
+      presence_timeline_hours: 3,
       show_header: true,
       default_light_mode: "group",
       exclude_entities: [],
@@ -174,6 +251,12 @@ class PassableRoomCard extends LitElement {
     this.config.show_discovery_tab = this.config.show_discovery_tab === true;
     this.config.filter_indicator_lights = this.config.filter_indicator_lights !== false;
     this.config.embed_passable_cards = this.config.embed_passable_cards !== false;
+    this.config.show_presence_timeline = this.config.show_presence_timeline !== false;
+    const rawHours = Number(this.config.presence_timeline_hours);
+    this.config.presence_timeline_hours = PRESENCE_RANGE_OPTIONS.includes(rawHours) ? rawHours : 3;
+    if (prevDefaultHours !== this.config.presence_timeline_hours || !this._presenceRangeHours) {
+      this._presenceRangeHours = this.config.presence_timeline_hours;
+    }
     this._lightMode = this.config.default_light_mode === "individual" ? "individual" : "group";
   }
 
@@ -219,6 +302,7 @@ class PassableRoomCard extends LitElement {
       this._detachOverlayScrollGuard();
     }
     this._syncEmbeddedCards();
+    this._syncPresenceHistoryLifecycle();
   }
 
   _canEmbedMedia() {
@@ -305,6 +389,7 @@ class PassableRoomCard extends LitElement {
     if (this._closeModalTimer) clearTimeout(this._closeModalTimer);
     if (this._swipeResetTimer) clearTimeout(this._swipeResetTimer);
     this._stopTicker();
+    this._stopPresenceRefreshTimer();
     this._detachOverlayScrollGuard();
     this._unlockBackgroundScroll();
   }
@@ -447,6 +532,8 @@ class PassableRoomCard extends LitElement {
     this._modalClosing = false;
     this._modalTab = tab;
     this._modalOpen = true;
+    this._presenceHoverBlock = null;
+    this._presencePinnedBlock = null;
     this._lockBackgroundScroll();
   }
 
@@ -456,6 +543,8 @@ class PassableRoomCard extends LitElement {
     this._fireHaptic("light");
     if (this._swipeResetTimer) clearTimeout(this._swipeResetTimer);
     this._modalClosing = true;
+    this._presenceHoverBlock = null;
+    this._presencePinnedBlock = null;
     const overlay = this.shadowRoot?.querySelector(".popup-overlay");
     const content = this.shadowRoot?.querySelector(".popup-content");
     if (overlay) overlay.classList.add("closing");
@@ -464,9 +553,355 @@ class PassableRoomCard extends LitElement {
     this._closeModalTimer = setTimeout(() => {
       this._modalOpen = false;
       this._modalClosing = false;
+      this._stopPresenceRefreshTimer();
       this._detachOverlayScrollGuard();
       this._unlockBackgroundScroll();
     }, 180);
+  }
+
+  // --- Presence History & Timeline Engine ---
+  _isPresenceTimelineVisible() {
+    const room = this._lastRenderedRoom;
+    if (!room || !room.presenceSensors || room.presenceSensors.length === 0) return false;
+    if (this.config?.show_presence_timeline === false) return false;
+    return this.config?.layout === "expanded" || (this._modalOpen && (this.config?.show_discovery_tab !== true || this._modalTab === "controls"));
+  }
+
+  _syncPresenceHistoryLifecycle() {
+    if (this._isPresenceTimelineVisible()) {
+      this._ensurePresenceHistory(false);
+      this._startPresenceRefreshTimer();
+    } else {
+      this._stopPresenceRefreshTimer();
+    }
+  }
+
+  _startPresenceRefreshTimer() {
+    if (this._presenceRefreshTimer) return;
+    this._presenceRefreshTimer = setInterval(() => {
+      if (this._isPresenceTimelineVisible()) {
+        this._ensurePresenceHistory(true);
+      } else {
+        this._stopPresenceRefreshTimer();
+      }
+    }, 60000);
+  }
+
+  _stopPresenceRefreshTimer() {
+    if (this._presenceRefreshTimer) {
+      clearInterval(this._presenceRefreshTimer);
+      this._presenceRefreshTimer = null;
+    }
+  }
+
+  _setPresenceRange(hours, ev) {
+    if (ev) ev.stopPropagation();
+    if (!PRESENCE_RANGE_OPTIONS.includes(hours) || hours === this._presenceRangeHours) return;
+    this._fireHaptic("selection");
+    this._presenceRangeHours = hours;
+    this._presenceHoverBlock = null;
+    this._presencePinnedBlock = null;
+    this._ensurePresenceHistory(true);
+  }
+
+  _togglePresenceSensors(ev) {
+    if (ev) ev.stopPropagation();
+    this._fireHaptic("light");
+    this._presenceSensorsExpanded = !this._presenceSensorsExpanded;
+    if (!this._presenceSensorsExpanded && this._presencePinnedBlock?.rowId !== "__overall__") {
+      this._presencePinnedBlock = null;
+      this._presenceHoverBlock = null;
+    }
+  }
+
+  _presenceEntityIdsForRoom(room) {
+    if (!room || !Array.isArray(room.presenceSensors)) return [];
+    const ids = room.presenceSensors.map((s) => s.id).filter(Boolean);
+    if (room.presence?.id && !ids.includes(room.presence.id)) {
+      ids.unshift(room.presence.id);
+    }
+    return ids;
+  }
+
+  _ensurePresenceHistory(force = false) {
+    const room = this._lastRenderedRoom;
+    if (!this.hass || !room) return;
+    const entityIds = this._presenceEntityIdsForRoom(room);
+    if (entityIds.length === 0) return;
+
+    const hours = this._presenceRangeHours || 3;
+    const key = `${entityIds.slice().sort().join(",")}|${hours}`;
+    const cache = this._presenceHistory;
+    const isFresh = cache && cache.key === key && (Date.now() - cache.fetchedAt) < PRESENCE_HISTORY_TTL_MS;
+    if (!force && isFresh) return;
+    if (this._presenceFetchInFlightKey === key && !force) return;
+
+    this._fetchPresenceHistory(entityIds, hours, key);
+  }
+
+  async _fetchPresenceHistory(entityIds, hours, key) {
+    const seq = ++this._presenceFetchSeq;
+    this._presenceFetchInFlightKey = key;
+    const hasSameKey = this._presenceHistory?.key === key;
+    if (!hasSameKey) {
+      this._presenceHistoryLoading = true;
+    }
+    this._presenceHistoryError = false;
+
+    const endMs = Date.now();
+    const startMs = endMs - hours * 3600 * 1000;
+    const startIso = new Date(startMs).toISOString();
+    const endIso = new Date(endMs).toISOString();
+
+    try {
+      let byEntity = null;
+      if (typeof this.hass.callWS === "function") {
+        try {
+          const wsResp = await this.hass.callWS({
+            type: "history/history_during_period",
+            start_time: startIso,
+            end_time: endIso,
+            entity_ids: entityIds,
+            minimal_response: true,
+            no_attributes: true,
+            significant_changes_only: false,
+          });
+          if (wsResp && typeof wsResp === "object") {
+            byEntity = {};
+            entityIds.forEach((eid) => {
+              const raw = Array.isArray(wsResp[eid]) ? wsResp[eid] : [];
+              byEntity[eid] = raw.map((pt) => this._parseHistoryPoint(pt)).filter(Boolean);
+            });
+          }
+        } catch (_wsErr) {
+          byEntity = null;
+        }
+      }
+
+      if (!byEntity && typeof this.hass.callApi === "function") {
+        const apiResp = await this.hass.callApi(
+          "GET",
+          `history/period/${encodeURIComponent(startIso)}?filter_entity_id=${encodeURIComponent(entityIds.join(","))}&end_time=${encodeURIComponent(endIso)}&minimal_response&no_attributes`
+        );
+        byEntity = {};
+        entityIds.forEach((eid) => { byEntity[eid] = []; });
+        if (Array.isArray(apiResp)) {
+          apiResp.forEach((series) => {
+            if (!Array.isArray(series) || series.length === 0) return;
+            const eid = series[0]?.entity_id;
+            if (!eid) return;
+            byEntity[eid] = series.map((pt) => this._parseHistoryPoint(pt)).filter(Boolean);
+          });
+        }
+      }
+
+      if (seq !== this._presenceFetchSeq) return;
+      this._presenceFetchInFlightKey = null;
+      this._presenceHistory = {
+        key,
+        hours,
+        fetchedAt: Date.now(),
+        endMs,
+        byEntity: byEntity || {},
+      };
+      this._presenceHistoryLoading = false;
+      this._presenceHistoryError = false;
+    } catch (_err) {
+      if (seq !== this._presenceFetchSeq) return;
+      this._presenceFetchInFlightKey = null;
+      this._presenceHistoryLoading = false;
+      this._presenceHistoryError = true;
+    }
+  }
+
+  _parseHistoryPoint(pt) {
+    if (!pt || typeof pt !== "object") return null;
+    const state = pt.s !== undefined ? pt.s : pt.state;
+    let tsMs = NaN;
+    if (typeof pt.lc === "number") tsMs = pt.lc * 1000;
+    else if (typeof pt.lu === "number") tsMs = pt.lu * 1000;
+    else if (pt.last_changed) tsMs = new Date(pt.last_changed).getTime();
+    else if (pt.last_updated) tsMs = new Date(pt.last_updated).getTime();
+    if (!Number.isFinite(tsMs)) return null;
+    return { state, tsMs };
+  }
+
+  _buildEntityOccupiedIntervals(entityId, startMs, endMs) {
+    const cache = this._presenceHistory;
+    const rawPoints = (cache && cache.hours === this._presenceRangeHours && Array.isArray(cache.byEntity?.[entityId]))
+      ? cache.byEntity[entityId]
+      : null;
+    const st = this.hass?.states?.[entityId];
+    const liveActive = st ? isPresenceStateActive(st.state) : false;
+    const liveChangedMs = st?.last_changed ? new Date(st.last_changed).getTime() : NaN;
+
+    const points = rawPoints ? rawPoints.slice().sort((a, b) => a.tsMs - b.tsMs) : [];
+
+    if (points.length === 0) {
+      if (!st) return [];
+      if (liveActive) {
+        const s = Number.isFinite(liveChangedMs) ? Math.max(startMs, liveChangedMs) : startMs;
+        return s < endMs ? [[s, endMs]] : [];
+      }
+      return [];
+    }
+
+    // Splice in any live state transition newer than the cached history snapshot
+    if (st) {
+      const last = points[points.length - 1];
+      const liveStateStr = st.state;
+      if (Number.isFinite(liveChangedMs) && liveChangedMs > last.tsMs + 500) {
+        points.push({ state: liveStateStr, tsMs: liveChangedMs });
+      } else if (isPresenceStateActive(last.state) !== liveActive) {
+        const transitionMs = Number.isFinite(liveChangedMs) && liveChangedMs >= last.tsMs ? liveChangedMs : endMs;
+        points.push({ state: liveStateStr, tsMs: transitionMs });
+      }
+    }
+
+    const intervals = [];
+    for (let i = 0; i < points.length; i++) {
+      const cur = points[i];
+      if (!isPresenceStateActive(cur.state)) continue;
+      const segStart = Math.max(startMs, cur.tsMs);
+      const nextTs = i + 1 < points.length ? points[i + 1].tsMs : endMs;
+      const segEnd = Math.min(endMs, nextTs);
+      if (segEnd > segStart) {
+        intervals.push([segStart, segEnd]);
+      }
+    }
+    return this._mergeIntervals(intervals);
+  }
+
+  _mergeIntervals(intervals) {
+    if (!intervals || intervals.length === 0) return [];
+    const sorted = intervals
+      .filter((iv) => Array.isArray(iv) && iv[1] > iv[0])
+      .sort((a, b) => a[0] - b[0]);
+    if (sorted.length === 0) return [];
+    const merged = [[sorted[0][0], sorted[0][1]]];
+    for (let i = 1; i < sorted.length; i++) {
+      const [s, e] = sorted[i];
+      const last = merged[merged.length - 1];
+      if (s <= last[1]) {
+        if (e > last[1]) last[1] = e;
+      } else {
+        merged.push([s, e]);
+      }
+    }
+    return merged;
+  }
+
+  _bucketizeIntervals(intervals, startMs, endMs, currentlyOccupied) {
+    const totalMs = Math.max(1, endMs - startMs);
+    const bucketMs = totalMs / PRESENCE_BLOCK_COUNT;
+    const blocks = [];
+    let totalOccupiedMs = 0;
+
+    for (let i = 0; i < PRESENCE_BLOCK_COUNT; i++) {
+      const bStart = startMs + i * bucketMs;
+      const bEnd = bStart + bucketMs;
+      let occupiedMs = 0;
+      for (let j = 0; j < intervals.length; j++) {
+        const [s, e] = intervals[j];
+        if (e <= bStart) continue;
+        if (s >= bEnd) break;
+        occupiedMs += Math.min(e, bEnd) - Math.max(s, bStart);
+      }
+      occupiedMs = Math.max(0, Math.min(bucketMs, occupiedMs));
+      totalOccupiedMs += occupiedMs;
+      const ratio = occupiedMs / bucketMs;
+      const active = occupiedMs > 0;
+      const alpha = active
+        ? (ratio >= 0.99 ? 1 : Number((0.14 + ratio * 0.86).toFixed(3)))
+        : 0;
+      blocks.push({
+        index: i,
+        startMs: bStart,
+        endMs: bEnd,
+        occupiedMs,
+        ratio,
+        active,
+        alpha,
+        solid: ratio >= 0.99,
+        isLiveSolid: Boolean(currentlyOccupied && i === PRESENCE_BLOCK_COUNT - 1 && ratio >= 0.99),
+      });
+    }
+
+    return {
+      blocks,
+      totalOccupiedMs,
+      activePct: Math.round((totalOccupiedMs / totalMs) * 100),
+    };
+  }
+
+  _computePresenceStateDuration(occupied, intervals, sensors, startMs, endMs) {
+    if (occupied) {
+      const trailing = intervals.length > 0 && intervals[intervals.length - 1][1] >= endMs - 2000
+        ? intervals[intervals.length - 1]
+        : null;
+      if (trailing && trailing[0] > startMs + 1000) {
+        return Math.max(0, endMs - trailing[0]);
+      }
+      const onTimestamps = sensors
+        .filter((s) => s.occupied && s.lastChanged)
+        .map((s) => new Date(s.lastChanged).getTime())
+        .filter((t) => Number.isFinite(t));
+      if (onTimestamps.length > 0) {
+        return Math.max(0, endMs - Math.min(...onTimestamps));
+      }
+      return trailing ? Math.max(0, endMs - trailing[0]) : 0;
+    }
+
+    if (intervals.length > 0) {
+      const lastEnd = intervals[intervals.length - 1][1];
+      if (lastEnd < endMs) {
+        return Math.max(0, endMs - lastEnd);
+      }
+    }
+    const allTimestamps = sensors
+      .filter((s) => s.lastChanged)
+      .map((s) => new Date(s.lastChanged).getTime())
+      .filter((t) => Number.isFinite(t));
+    if (allTimestamps.length > 0) {
+      return Math.max(0, endMs - Math.max(...allTimestamps));
+    }
+    return 0;
+  }
+
+  _presenceIconForClass(dc) {
+    if (dc === "motion") return "mdi:motion-sensor";
+    if (dc === "presence") return "mdi:account-check-outline";
+    return "mdi:home-account";
+  }
+
+  _selectPresenceBlock(rowId, rowLabel, blk, pin, ev) {
+    if (ev) ev.stopPropagation();
+    const payload = {
+      rowId,
+      rowLabel,
+      index: blk.index,
+      startMs: blk.startMs,
+      endMs: blk.endMs,
+      occupiedMs: blk.occupiedMs,
+      ratio: blk.ratio,
+      active: blk.active,
+    };
+    if (pin) {
+      if (this._presencePinnedBlock && this._presencePinnedBlock.rowId === rowId && this._presencePinnedBlock.index === blk.index) {
+        this._presencePinnedBlock = null;
+      } else {
+        this._fireHaptic("selection");
+        this._presencePinnedBlock = payload;
+      }
+    } else {
+      this._presenceHoverBlock = payload;
+    }
+  }
+
+  _clearHoverPresenceBlock() {
+    if (this._presenceHoverBlock) {
+      this._presenceHoverBlock = null;
+    }
   }
 
   _lockBackgroundScroll() {
@@ -1108,20 +1543,50 @@ class PassableRoomCard extends LitElement {
     }
 
     // Presence
+    if (c.presence_entity && states[c.presence_entity] && !presenceSensors.some((s) => s.entity_id === c.presence_entity)) {
+      presenceSensors.unshift(states[c.presence_entity]);
+    }
+    const classRank = { occupancy: 3, presence: 2, motion: 1 };
+    const presenceSensorModels = presenceSensors
+      .map((st) => {
+        const dc = st.attributes?.device_class || "";
+        return {
+          id: st.entity_id,
+          name: this._friendlyName(st.entity_id, st),
+          occupied: isPresenceStateActive(st.state),
+          deviceClass: dc || "occupancy",
+          icon: st.attributes?.icon || this._presenceIconForClass(dc),
+          lastChanged: st.last_changed || st.last_updated || null,
+          isPrimary: Boolean(c.presence_entity && st.entity_id === c.presence_entity),
+          stateObj: st,
+        };
+      })
+      .sort((a, b) => {
+        if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1;
+        if (a.occupied !== b.occupied) return a.occupied ? -1 : 1;
+        const rc = (classRank[b.deviceClass] || 0) - (classRank[a.deviceClass] || 0);
+        if (rc !== 0) return rc;
+        return a.name.localeCompare(b.name);
+      });
+
     let presence = null;
     if (c.presence_entity && states[c.presence_entity]) {
       const ps = states[c.presence_entity];
       presence = {
         id: ps.entity_id,
-        occupied: ps.state === "on",
+        occupied: isPresenceStateActive(ps.state),
         name: this._friendlyName(ps.entity_id, ps),
+        lastChanged: ps.last_changed || ps.last_updated || null,
+        isExplicitOverride: true,
       };
-    } else if (presenceSensors.length > 0) {
-      const activeSensor = presenceSensors.find((s) => s.state === "on") || presenceSensors[0];
+    } else if (presenceSensorModels.length > 0) {
+      const activeSensor = presenceSensorModels.find((s) => s.occupied) || presenceSensorModels[0];
       presence = {
-        id: activeSensor.entity_id,
-        occupied: presenceSensors.some((s) => s.state === "on"),
-        name: this._friendlyName(activeSensor.entity_id, activeSensor),
+        id: activeSensor.id,
+        occupied: presenceSensorModels.some((s) => s.occupied),
+        name: activeSensor.name,
+        lastChanged: activeSensor.lastChanged,
+        isExplicitOverride: false,
       };
     }
 
@@ -1158,6 +1623,7 @@ class PassableRoomCard extends LitElement {
       humidity,
       lux,
       presence,
+      presenceSensors: presenceSensorModels,
       lights,
       onLights,
       avgBrightness,
@@ -2199,6 +2665,274 @@ class PassableRoomCard extends LitElement {
     `;
   }
 
+  _renderPresenceRow({ rowId, name, icon, occupied, durationMs, blocks, entityId, isSensor = false, isLoading = false, activeBlock }) {
+    const durText = formatPresenceDuration(durationMs);
+    return html`
+      <div class="presence-row ${occupied ? "occupied" : "clear"} ${isSensor ? "sensor-row" : ""}">
+        <div class="presence-row-icon-wrap">
+          <button
+            type="button"
+            class="presence-row-icon ${occupied ? "occupied" : ""}"
+            title="Inspect ${name}"
+            aria-label="Inspect ${name}"
+            @click=${(e) => this._openMoreInfo(entityId, e)}
+          >
+            <ha-ripple></ha-ripple>
+            <ha-icon icon="${icon}"></ha-icon>
+          </button>
+          ${occupied ? html`<span class="presence-row-dot" aria-hidden="true"></span>` : nothingTemplate}
+        </div>
+
+        <div class="presence-row-body">
+          <div class="presence-row-meta">
+            <button
+              type="button"
+              class="presence-row-name"
+              title="${name}"
+              @click=${(e) => this._openMoreInfo(entityId, e)}
+            >${name}</button>
+            <span class="presence-row-status ${occupied ? "occupied" : "clear"}">
+              ${occupied
+                ? `occupied${durText ? ` · for ${durText}` : ""}`
+                : `clear${durText ? ` for ${durText}` : ""}`}
+            </span>
+          </div>
+
+          <div
+            class="presence-blocks"
+            role="group"
+            aria-label="${name} ${this._presenceRangeHours} hour presence timeline"
+            @mouseleave=${() => this._clearHoverPresenceBlock()}
+          >
+            ${blocks.map((blk) => {
+              const isSelected = Boolean(
+                activeBlock && activeBlock.rowId === rowId && activeBlock.index === blk.index
+              );
+              const rangeLabel = `${formatClockTime(blk.startMs)} – ${formatClockTime(blk.endMs)}`;
+              const statusDesc = blk.active
+                ? `Occupied ${Math.round(blk.ratio * 100)}% (${formatBlockDuration(blk.occupiedMs)})`
+                : "Clear";
+              return html`
+                <button
+                  type="button"
+                  class="presence-block ${blk.active ? "active" : "clear"} ${blk.isLiveSolid ? "live-solid" : ""} ${isSelected ? "selected" : ""} ${isLoading ? "loading" : ""}"
+                  style="--blk-alpha:${blk.alpha};"
+                  title="${name} · ${rangeLabel} · ${statusDesc}"
+                  aria-label="${name}, ${rangeLabel}, ${statusDesc}"
+                  aria-pressed="${isSelected ? "true" : "false"}"
+                  @mouseenter=${() => this._selectPresenceBlock(rowId, name, blk, false)}
+                  @focus=${() => this._selectPresenceBlock(rowId, name, blk, false)}
+                  @blur=${() => this._clearHoverPresenceBlock()}
+                  @click=${(e) => this._selectPresenceBlock(rowId, name, blk, true, e)}
+                ></button>
+              `;
+            })}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  _renderPresenceSummary(room) {
+    if (this.config?.show_presence_timeline === false) return nothingTemplate;
+    if (!room.presence || !room.presenceSensors || room.presenceSensors.length === 0) return nothingTemplate;
+
+    const hours = this._presenceRangeHours || 3;
+    const endMs = Date.now();
+    const startMs = endMs - hours * 3600 * 1000;
+    const sensors = room.presenceSensors;
+    const hasMultiple = sensors.length > 1;
+    const activeSensorCount = sensors.filter((s) => s.occupied).length;
+    const isLoading = Boolean(this._presenceHistoryLoading && (!this._presenceHistory || this._presenceHistory.hours !== hours));
+
+    // Build per-sensor intervals
+    const sensorIntervalsMap = new Map();
+    sensors.forEach((s) => {
+      sensorIntervalsMap.set(s.id, this._buildEntityOccupiedIntervals(s.id, startMs, endMs));
+    });
+
+    // Overall room intervals: explicit presence_entity override if configured, otherwise union of all room sensors
+    const overallIntervals = room.presence.isExplicitOverride
+      ? this._buildEntityOccupiedIntervals(room.presence.id, startMs, endMs)
+      : this._mergeIntervals(Array.from(sensorIntervalsMap.values()).flat());
+
+    const overallBucket = this._bucketizeIntervals(overallIntervals, startMs, endMs, room.presence.occupied);
+    const overallDurationMs = this._computePresenceStateDuration(
+      room.presence.occupied,
+      overallIntervals,
+      room.presence.isExplicitOverride
+        ? sensors.filter((s) => s.id === room.presence.id)
+        : sensors,
+      startMs,
+      endMs
+    );
+
+    const activeBlock = this._presenceHoverBlock || this._presencePinnedBlock;
+    const axisLabels = getPresenceAxisLabels(hours);
+
+    const subtitleText = hasMultiple
+      ? (activeSensorCount > 0
+          ? `${activeSensorCount} of ${sensors.length} sensors active${overallBucket.activePct > 0 ? ` · ${overallBucket.activePct}% in ${hours}h` : ""}`
+          : `All ${sensors.length} sensors clear${overallBucket.activePct > 0 ? ` · ${overallBucket.activePct}% in ${hours}h` : ""}`)
+      : (overallBucket.activePct > 0
+          ? `${overallBucket.activePct}% active over last ${hours} h`
+          : `No activity in last ${hours} h`);
+
+    return html`
+      <div class="m3-tile presence-tile ${room.presence.occupied ? "presence-occupied" : ""}">
+        <div class="presence-header">
+          <div class="presence-header-left">
+            <div class="presence-header-icon ${room.presence.occupied ? "occupied" : ""}">
+              <ha-icon icon="mdi:motion-sensor"></ha-icon>
+            </div>
+            <div class="presence-header-text">
+              <div class="presence-title">Presence</div>
+              <div class="presence-subtitle">${subtitleText}</div>
+            </div>
+          </div>
+
+          <div class="presence-header-right">
+            ${hasMultiple
+              ? html`
+                  <button
+                    type="button"
+                    class="presence-count-pill clickable ${room.presence.occupied ? "occupied" : ""} ${this._presenceSensorsExpanded ? "expanded" : ""}"
+                    aria-expanded="${this._presenceSensorsExpanded ? "true" : "false"}"
+                    title="${this._presenceSensorsExpanded ? "Hide individual sensors" : "Show individual room sensors"}"
+                    @click=${(e) => this._togglePresenceSensors(e)}
+                  >
+                    <ha-ripple></ha-ripple>
+                    <span class="presence-pill-dot ${room.presence.occupied ? "occupied" : ""}"></span>
+                    <span>${activeSensorCount}/${sensors.length} Sensors</span>
+                    <ha-icon icon="${this._presenceSensorsExpanded ? "mdi:chevron-up" : "mdi:chevron-down"}"></ha-icon>
+                  </button>
+                `
+              : html`
+                  <span class="presence-count-pill ${room.presence.occupied ? "occupied" : ""}">
+                    <span class="presence-pill-dot ${room.presence.occupied ? "occupied" : ""}"></span>
+                    <span>${room.presence.occupied ? "Occupied" : "Clear"}</span>
+                  </span>
+                `}
+          </div>
+        </div>
+
+        <div class="presence-toolbar">
+          <div class="m3-seg-tabs presence-range-tabs" role="group" aria-label="Presence Timeline Range">
+            ${PRESENCE_RANGE_OPTIONS.map(
+              (h) => html`
+                <button
+                  type="button"
+                  class="m3-seg-tab presence-range-btn ${hours === h ? "active-tab" : ""}"
+                  @click=${(e) => this._setPresenceRange(h, e)}
+                >
+                  <ha-ripple></ha-ripple>
+                  <span>${h}h</span>
+                </button>
+              `
+            )}
+          </div>
+
+          ${this._presenceHistoryError
+            ? html`
+                <button
+                  type="button"
+                  class="m3-pill compact-pill warn"
+                  title="Retry loading presence history"
+                  @click=${(e) => { e.stopPropagation(); this._ensurePresenceHistory(true); }}
+                >
+                  <ha-ripple></ha-ripple>
+                  <ha-icon icon="mdi:refresh"></ha-icon>
+                  <span>Retry</span>
+                </button>
+              `
+            : nothingTemplate}
+        </div>
+
+        <div class="presence-rows">
+          ${this._renderPresenceRow({
+            rowId: "__overall__",
+            name: hasMultiple && this._presenceSensorsExpanded ? `${room.roomName} · Overall` : room.roomName,
+            icon: room.roomIcon,
+            occupied: room.presence.occupied,
+            durationMs: overallDurationMs,
+            blocks: overallBucket.blocks,
+            entityId: room.presence.id,
+            isSensor: false,
+            isLoading,
+            activeBlock,
+          })}
+
+          ${hasMultiple && this._presenceSensorsExpanded
+            ? html`
+                <div class="presence-sensors-divider">
+                  <span>Individual Sensors (${sensors.length})</span>
+                </div>
+                ${sensors.map((sensor) => {
+                  const sIntervals = sensorIntervalsMap.get(sensor.id) || [];
+                  const sBucket = this._bucketizeIntervals(sIntervals, startMs, endMs, sensor.occupied);
+                  const sDurationMs = this._computePresenceStateDuration(
+                    sensor.occupied,
+                    sIntervals,
+                    [sensor],
+                    startMs,
+                    endMs
+                  );
+                  return this._renderPresenceRow({
+                    rowId: sensor.id,
+                    name: sensor.name,
+                    icon: sensor.icon,
+                    occupied: sensor.occupied,
+                    durationMs: sDurationMs,
+                    blocks: sBucket.blocks,
+                    entityId: sensor.id,
+                    isSensor: true,
+                    isLoading,
+                    activeBlock,
+                  });
+                })}
+              `
+            : nothingTemplate}
+        </div>
+
+        ${activeBlock
+          ? html`
+              <div class="presence-inspector" role="status" aria-live="polite">
+                <span class="presence-pill-dot ${activeBlock.active ? "occupied" : ""}"></span>
+                <span class="presence-inspector-text">
+                  ${hasMultiple && this._presenceSensorsExpanded
+                    ? html`<strong>${activeBlock.rowLabel}</strong> · `
+                    : nothingTemplate}
+                  <span class="presence-inspector-time">${formatClockTime(activeBlock.startMs)} – ${formatClockTime(activeBlock.endMs)}</span>
+                  <span class="meta-sep">·</span>
+                  <span class="${activeBlock.active ? "presence-inspector-occ" : ""}">
+                    ${activeBlock.active
+                      ? `Occupied ${Math.round(activeBlock.ratio * 100)}% (${formatBlockDuration(activeBlock.occupiedMs)})`
+                      : "Clear"}
+                  </span>
+                </span>
+                ${this._presencePinnedBlock
+                  ? html`
+                      <button
+                        type="button"
+                        class="presence-inspector-clear"
+                        aria-label="Clear selected time block"
+                        @click=${(e) => { e.stopPropagation(); this._presencePinnedBlock = null; this._presenceHoverBlock = null; }}
+                      >
+                        <ha-icon icon="mdi:close"></ha-icon>
+                      </button>
+                    `
+                  : nothingTemplate}
+              </div>
+            `
+          : nothingTemplate}
+
+        <div class="presence-axis" aria-hidden="true">
+          ${axisLabels.map((lbl) => html`<span>${lbl}</span>`)}
+        </div>
+      </div>
+    `;
+  }
+
   _renderExpandedBody(room) {
     const anyLights = room.onLights.length > 0;
     const pinnedLights = room.lights.filter((l) => l.pinned);
@@ -2443,12 +3177,14 @@ class PassableRoomCard extends LitElement {
               : nothingTemplate}
         </div>
 
-        ${room.presence || (room.primaryMedia && room.locks.length > 0) || room.contacts.length > 0 || room.safety.length > 0
+        ${this._renderPresenceSummary(room)}
+
+        ${((room.presence && this.config?.show_presence_timeline === false) || (room.primaryMedia && room.locks.length > 0) || room.contacts.length > 0 || room.safety.length > 0)
           ? html`
               <div class="m3-tile status-footer-tile">
                 <span class="tile-kicker">Room Status</span>
                 <div class="chip-wrap">
-                  ${room.presence
+                  ${room.presence && this.config?.show_presence_timeline === false
                     ? html`
                         <button
                           type="button"
@@ -4000,6 +4736,383 @@ class PassableRoomCard extends LitElement {
       .status-footer-tile { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
       .status-footer-tile .chip-wrap { justify-content: flex-end; }
 
+      /* PRESENCE SUMMARY & BLOCK TIMELINE (m3-cards inspired, Passable M3 Expressive) */
+      @keyframes presence-block-pulse {
+        0%, 100% { opacity: 0.45; }
+        50% { opacity: 0.85; }
+      }
+      .presence-tile {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .presence-tile.presence-occupied {
+        background: color-mix(in srgb, var(--m3-good) 6%, var(--m3-surface));
+        border-color: color-mix(in srgb, var(--m3-good) 28%, transparent);
+      }
+      .presence-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        min-width: 0;
+      }
+      .presence-header-left {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
+        flex: 1;
+      }
+      .presence-header-icon {
+        width: 40px;
+        height: 40px;
+        border-radius: var(--m3-radius-md);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        background: var(--m3-surface-highest);
+        color: var(--m3-on-surface-variant);
+        --mdc-icon-size: 21px;
+        transition: background var(--m3-effects-default), color var(--m3-effects-default);
+      }
+      .presence-header-icon.occupied {
+        background: color-mix(in srgb, var(--m3-good) 18%, var(--m3-surface-high));
+        color: var(--m3-good);
+      }
+      .presence-header-text { min-width: 0; flex: 1; }
+      .presence-title {
+        font-family: var(--ha-font-family-heading, var(--font-family, inherit));
+        font-size: 15px;
+        font-weight: 700;
+        line-height: 1.2;
+        color: var(--m3-on-surface);
+      }
+      .presence-subtitle {
+        font-size: 12px;
+        color: var(--m3-on-surface-variant);
+        margin-top: 2px;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .presence-header-right {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-shrink: 0;
+      }
+      .presence-count-pill {
+        position: relative;
+        overflow: hidden;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        min-height: 30px;
+        padding: 4px 11px;
+        border-radius: var(--m3-radius-full);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 50%, transparent);
+        background: var(--m3-surface-highest);
+        color: var(--m3-on-surface-variant);
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+        --mdc-icon-size: 16px;
+        user-select: none;
+        transition: border-radius var(--m3-spatial-fast), transform var(--m3-spatial-fast), background var(--m3-effects-fast), color var(--m3-effects-fast), border-color var(--m3-effects-fast);
+      }
+      .presence-count-pill.clickable { cursor: pointer; }
+      .presence-count-pill.clickable:hover {
+        border-color: color-mix(in srgb, var(--m3-good) 50%, transparent);
+        color: var(--m3-on-surface);
+      }
+      .presence-count-pill.clickable:active {
+        border-radius: var(--m3-radius-sm);
+        transform: scale(0.95);
+      }
+      .presence-count-pill.occupied {
+        background: color-mix(in srgb, var(--m3-good) 16%, var(--m3-surface-high));
+        border-color: color-mix(in srgb, var(--m3-good) 36%, transparent);
+        color: var(--m3-good);
+      }
+      .presence-count-pill.expanded {
+        background: var(--m3-secondary-container);
+        border-color: color-mix(in srgb, var(--m3-primary) 42%, transparent);
+        color: var(--m3-on-secondary-container);
+      }
+      .presence-pill-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: var(--m3-radius-full);
+        background: var(--m3-on-surface-variant);
+        opacity: 0.55;
+        flex-shrink: 0;
+      }
+      .presence-pill-dot.occupied {
+        background: var(--m3-good);
+        opacity: 1;
+        box-shadow: 0 0 6px color-mix(in srgb, var(--m3-good) 65%, transparent);
+      }
+      .presence-toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .presence-range-tabs {
+        display: grid;
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        width: 100%;
+        max-width: 280px;
+      }
+      .presence-range-btn {
+        min-height: 26px;
+        padding: 3px 6px;
+        font-size: 11.5px;
+        font-variant-numeric: tabular-nums;
+      }
+      .presence-rows {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .presence-sensors-divider {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 2px 4px 0;
+        font-size: 11px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: var(--m3-on-surface-variant);
+      }
+      .presence-sensors-divider::after {
+        content: "";
+        flex: 1;
+        height: 1px;
+        background: color-mix(in srgb, var(--m3-outline-variant) 55%, transparent);
+      }
+      .presence-row {
+        display: flex;
+        align-items: center;
+        gap: 11px;
+        padding: 10px 12px;
+        border-radius: var(--m3-radius-lg);
+        background: var(--m3-surface-high);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 35%, transparent);
+        min-width: 0;
+        box-sizing: border-box;
+        transition: background var(--m3-effects-default), border-color var(--m3-effects-fast);
+      }
+      .presence-row.occupied {
+        background: color-mix(in srgb, var(--m3-good) 11%, var(--m3-surface-high));
+        border-color: color-mix(in srgb, var(--m3-good) 28%, transparent);
+      }
+      .presence-row.sensor-row {
+        padding: 9px 11px;
+      }
+      .presence-row-icon-wrap {
+        position: relative;
+        flex-shrink: 0;
+        display: inline-flex;
+      }
+      .presence-row-icon {
+        position: relative;
+        overflow: hidden;
+        width: 38px;
+        height: 38px;
+        padding: 0;
+        border: none;
+        border-radius: 11px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        cursor: pointer;
+        background: color-mix(in srgb, var(--m3-on-surface) 9%, transparent);
+        color: var(--m3-on-surface-variant);
+        --mdc-icon-size: 19px;
+        transition: transform var(--m3-spatial-fast), background var(--m3-effects-fast), color var(--m3-effects-fast);
+      }
+      .presence-row-icon:active { transform: scale(0.93); }
+      .presence-row-icon.occupied {
+        background: color-mix(in srgb, var(--m3-good) 20%, transparent);
+        color: var(--m3-good);
+      }
+      .presence-row-dot {
+        position: absolute;
+        top: -3px;
+        right: -3px;
+        width: 9px;
+        height: 9px;
+        border-radius: var(--m3-radius-full);
+        background: var(--m3-good);
+        border: 2px solid var(--m3-surface-high);
+        box-shadow: 0 0 6px color-mix(in srgb, var(--m3-good) 70%, transparent);
+        pointer-events: none;
+      }
+      .presence-row-body {
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+        min-width: 0;
+        flex: 1;
+      }
+      .presence-row-meta {
+        display: flex;
+        align-items: baseline;
+        gap: 8px;
+        min-width: 0;
+        flex-wrap: nowrap;
+      }
+      .presence-row-name {
+        background: none;
+        border: none;
+        padding: 0;
+        margin: 0;
+        font-family: inherit;
+        font-size: 13.5px;
+        font-weight: 700;
+        line-height: 1.2;
+        color: var(--m3-on-surface);
+        cursor: pointer;
+        text-align: left;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        min-width: 0;
+        flex-shrink: 1;
+      }
+      .presence-row-name:hover { text-decoration: underline; }
+      .presence-row-status {
+        font-size: 12px;
+        font-weight: 500;
+        line-height: 1.2;
+        color: var(--m3-on-surface-variant);
+        white-space: nowrap;
+        flex-shrink: 0;
+        font-variant-numeric: tabular-nums;
+      }
+      .presence-row-status.occupied {
+        color: var(--m3-good);
+        font-weight: 600;
+      }
+      .presence-blocks {
+        display: grid;
+        grid-template-columns: repeat(24, minmax(0, 1fr));
+        gap: 3px;
+        width: 100%;
+        min-width: 0;
+        align-items: center;
+      }
+      .presence-block {
+        position: relative;
+        overflow: hidden;
+        appearance: none;
+        -webkit-appearance: none;
+        padding: 0;
+        margin: 0;
+        border: none;
+        width: 100%;
+        height: 14px;
+        border-radius: 4px;
+        cursor: pointer;
+        background: color-mix(in srgb, var(--m3-on-surface) 11%, transparent);
+        transition: transform var(--m3-spatial-fast), box-shadow var(--m3-effects-fast);
+      }
+      .presence-block::before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        background: var(--m3-good);
+        opacity: var(--blk-alpha, 0);
+        pointer-events: none;
+        transition: opacity var(--m3-effects-fast);
+      }
+      .presence-block.loading {
+        animation: presence-block-pulse 1.2s ease-in-out infinite;
+      }
+      .presence-block.live-solid {
+        box-shadow: 0 0 8px color-mix(in srgb, var(--m3-good) 45%, transparent);
+      }
+      .presence-block:hover,
+      .presence-block:focus-visible,
+      .presence-block.selected {
+        transform: scaleY(1.22) scaleX(1.06);
+        outline: 2px solid var(--m3-on-surface);
+        outline-offset: 1px;
+        z-index: 2;
+      }
+      .presence-inspector {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 10px;
+        border-radius: var(--m3-radius-md);
+        background: var(--m3-surface-highest);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 55%, transparent);
+        font-size: 12px;
+        color: var(--m3-on-surface);
+        font-variant-numeric: tabular-nums;
+      }
+      .presence-inspector-text {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 5px;
+        min-width: 0;
+        flex: 1;
+      }
+      .presence-inspector-time {
+        font-weight: 600;
+        color: var(--m3-on-surface);
+      }
+      .presence-inspector-occ {
+        font-weight: 700;
+        color: var(--m3-good);
+      }
+      .presence-inspector-clear {
+        background: transparent;
+        border: none;
+        padding: 2px;
+        width: 24px;
+        height: 24px;
+        border-radius: var(--m3-radius-full);
+        color: var(--m3-on-surface-variant);
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        --mdc-icon-size: 15px;
+      }
+      .presence-inspector-clear:hover {
+        background: var(--m3-state-hover);
+        color: var(--m3-on-surface);
+      }
+      .presence-axis {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0 4px;
+        font-size: 11px;
+        font-weight: 500;
+        color: var(--m3-on-surface-variant);
+        font-variant-numeric: tabular-nums;
+      }
+      @container (max-width: 440px) {
+        .presence-row { gap: 9px; padding: 9px 10px; }
+        .presence-row-icon { width: 34px; height: 34px; --mdc-icon-size: 17px; }
+        .presence-blocks { gap: 2px; }
+        .presence-block { height: 11px; border-radius: 3px; }
+        .presence-range-tabs { max-width: 100%; }
+      }
+
       /* M3 EXPRESSIVE POPUP OVERLAY & SHEET (Exact match to passable-safety-card.js) */
       @keyframes ha-popup-backdrop-fade-in { from { opacity: 0; } to { opacity: 1; } }
       @keyframes ha-popup-backdrop-fade-out { from { opacity: 1; } to { opacity: 0; } }
@@ -4316,6 +5429,10 @@ class PassableRoomCardEditor extends LitElement {
       newValue = target.value;
     }
 
+    if (configValue === "presence_timeline_hours" && newValue !== "" && newValue !== undefined && newValue !== null) {
+      newValue = Number(newValue);
+    }
+
     const updated = { ...this.config };
     if (newValue === "" || newValue === undefined || newValue === null) {
       delete updated[configValue];
@@ -4442,6 +5559,33 @@ class PassableRoomCardEditor extends LitElement {
                 @change=${this._valueChanged}
               ></ha-switch>
             </div>
+            <div class="toggle-row">
+              <span>Show Presence Summary & Block Timeline</span>
+              <ha-switch
+                .checked=${c.show_presence_timeline !== false}
+                .configValue=${"show_presence_timeline"}
+                @change=${this._valueChanged}
+              ></ha-switch>
+            </div>
+            ${c.show_presence_timeline !== false
+              ? html`
+                  <div class="field-col">
+                    <label class="field-label">Default Presence Timeline Window</label>
+                    <select
+                      class="input-select"
+                      .value=${String(c.presence_timeline_hours || 3)}
+                      .configValue=${"presence_timeline_hours"}
+                      @change=${this._valueChanged}
+                    >
+                      <option value="1">1 Hour (2.5m blocks)</option>
+                      <option value="3">3 Hours (7.5m blocks)</option>
+                      <option value="6">6 Hours (15m blocks)</option>
+                      <option value="12">12 Hours (30m blocks)</option>
+                      <option value="24">24 Hours (1h blocks)</option>
+                    </select>
+                  </div>
+                `
+              : ""}
           </div>
         </details>
 
