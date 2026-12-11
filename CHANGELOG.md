@@ -2,6 +2,11 @@
 
 All notable changes to **Passable Room Card** will be documented in this file.
 
+## [1.8.1] - 2026-12-11
+
+### Fixed
+- **Presence Block Hover Stability**: Rendered `.presence-inspector` as a permanent fixed-height (`30px`, single-line) bar showing an idle hint (`Hover or tap a block to inspect` + block interval width) that updates in-place on hover/tap. Eliminates the vertical layout-shift loop that caused the centered desktop popup modal to shake when hovering timeline blocks.
+
 ## [1.8.0] - 2026-12-11
 
 ### Added

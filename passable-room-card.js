@@ -1,6 +1,6 @@
 /**
  * Passable Room Card
- * Version: 1.8.0
+ * Version: 1.8.1
  * GitHub: https://github.com/GBear09/passable-room-card
  *
  * Dynamic Home Assistant Room Overview & Control Custom Card.
@@ -8,7 +8,7 @@
  * Compact (with Expanded-in-Popup) or inline Expanded views.
  */
 
-const CARD_VERSION = "1.8.0";
+const CARD_VERSION = "1.8.1";
 
 console.info(
   `%c PASSABLE-ROOM-CARD %c v${CARD_VERSION} IS LOADED `,
@@ -128,6 +128,16 @@ function formatClockTime(tsMs) {
   } catch (_e) {
     const d = new Date(tsMs);
     return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  }
+}
+
+function getPresenceBlockStepLabel(hours) {
+  switch (hours) {
+    case 1: return "2.5 min / block";
+    case 6: return "15 min / block";
+    case 12: return "30 min / block";
+    case 24: return "1 hr / block";
+    default: return "7.5 min / block";
   }
 }
 
@@ -2894,17 +2904,17 @@ class PassableRoomCard extends LitElement {
             : nothingTemplate}
         </div>
 
-        ${activeBlock
-          ? html`
-              <div class="presence-inspector" role="status" aria-live="polite">
+        <div class="presence-inspector ${activeBlock ? "active" : "idle"}" role="status" aria-live="polite">
+          ${activeBlock
+            ? html`
                 <span class="presence-pill-dot ${activeBlock.active ? "occupied" : ""}"></span>
                 <span class="presence-inspector-text">
                   ${hasMultiple && this._presenceSensorsExpanded
-                    ? html`<strong>${activeBlock.rowLabel}</strong> · `
+                    ? html`<strong class="presence-inspector-label">${activeBlock.rowLabel}</strong><span class="meta-sep">·</span>`
                     : nothingTemplate}
                   <span class="presence-inspector-time">${formatClockTime(activeBlock.startMs)} – ${formatClockTime(activeBlock.endMs)}</span>
                   <span class="meta-sep">·</span>
-                  <span class="${activeBlock.active ? "presence-inspector-occ" : ""}">
+                  <span class="${activeBlock.active ? "presence-inspector-occ" : "presence-inspector-clear-txt"}">
                     ${activeBlock.active
                       ? `Occupied ${Math.round(activeBlock.ratio * 100)}% (${formatBlockDuration(activeBlock.occupiedMs)})`
                       : "Clear"}
@@ -2922,9 +2932,12 @@ class PassableRoomCard extends LitElement {
                       </button>
                     `
                   : nothingTemplate}
-              </div>
-            `
-          : nothingTemplate}
+              `
+            : html`
+                <span class="presence-inspector-hint">Hover or tap a block to inspect</span>
+                <span class="presence-inspector-step">${getPresenceBlockStepLabel(hours)}</span>
+              `}
+        </div>
 
         <div class="presence-axis" aria-hidden="true">
           ${axisLabels.map((lbl) => html`<span>${lbl}</span>`)}
@@ -5051,37 +5064,82 @@ class PassableRoomCard extends LitElement {
       .presence-inspector {
         display: flex;
         align-items: center;
+        justify-content: space-between;
         gap: 8px;
-        padding: 6px 10px;
+        height: 30px;
+        min-height: 30px;
+        max-height: 30px;
+        padding: 0 10px;
+        box-sizing: border-box;
         border-radius: var(--m3-radius-md);
-        background: var(--m3-surface-highest);
-        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 55%, transparent);
+        background: color-mix(in srgb, var(--m3-surface-highest) 55%, transparent);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 35%, transparent);
         font-size: 12px;
-        color: var(--m3-on-surface);
+        color: var(--m3-on-surface-variant);
         font-variant-numeric: tabular-nums;
+        overflow: hidden;
+        transition: background var(--m3-effects-fast), border-color var(--m3-effects-fast), color var(--m3-effects-fast);
+      }
+      .presence-inspector.active {
+        background: var(--m3-surface-highest);
+        border-color: color-mix(in srgb, var(--m3-outline-variant) 60%, transparent);
+        color: var(--m3-on-surface);
+      }
+      .presence-inspector-hint {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        min-width: 0;
+        flex: 1;
+        font-size: 11.5px;
+      }
+      .presence-inspector-step {
+        white-space: nowrap;
+        flex-shrink: 0;
+        font-size: 11.5px;
+        font-weight: 600;
+        opacity: 0.85;
       }
       .presence-inspector-text {
         display: flex;
-        flex-wrap: wrap;
+        flex-wrap: nowrap;
         align-items: center;
         gap: 5px;
         min-width: 0;
         flex: 1;
+        overflow: hidden;
+        white-space: nowrap;
+      }
+      .presence-inspector-label {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        min-width: 0;
+        flex-shrink: 1;
       }
       .presence-inspector-time {
         font-weight: 600;
         color: var(--m3-on-surface);
+        white-space: nowrap;
+        flex-shrink: 0;
       }
       .presence-inspector-occ {
         font-weight: 700;
         color: var(--m3-good);
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+      .presence-inspector-clear-txt {
+        white-space: nowrap;
+        flex-shrink: 0;
+        color: var(--m3-on-surface-variant);
       }
       .presence-inspector-clear {
         background: transparent;
         border: none;
-        padding: 2px;
-        width: 24px;
-        height: 24px;
+        padding: 0;
+        width: 22px;
+        height: 22px;
         border-radius: var(--m3-radius-full);
         color: var(--m3-on-surface-variant);
         cursor: pointer;
