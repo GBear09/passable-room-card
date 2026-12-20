@@ -1,6 +1,6 @@
 /**
  * Passable Room Card
- * Version: 1.8.1
+ * Version: 1.8.2
  * GitHub: https://github.com/GBear09/passable-room-card
  *
  * Dynamic Home Assistant Room Overview & Control Custom Card.
@@ -8,7 +8,7 @@
  * Compact (with Expanded-in-Popup) or inline Expanded views.
  */
 
-const CARD_VERSION = "1.8.1";
+const CARD_VERSION = "1.8.2";
 
 console.info(
   `%c PASSABLE-ROOM-CARD %c v${CARD_VERSION} IS LOADED `,
@@ -2416,13 +2416,13 @@ class PassableRoomCard extends LitElement {
                     ${media.playing
                       ? html`
                           <div class="active-wave-clip" style="width:${progressPct}%;">
-                            <svg class="active-wave-svg" viewBox="0 0 200 12" preserveAspectRatio="none">
+                            <svg class="active-wave-svg" aria-hidden="true">
                               <defs>
-                                <pattern id="mp-wave-${media.id.replace(/[^a-zA-Z0-9]/g, "")}" width="20" height="12" patternUnits="userSpaceOnUse">
-                                  <path d="M 0 6 Q 5 1, 10 6 T 20 6" fill="none" stroke="var(--mp-accent, var(--m3-primary))" stroke-width="2.5" stroke-linecap="round"></path>
+                                <pattern id="mp-wave-${media.id.replace(/[^a-zA-Z0-9]/g, "")}" width="28" height="12" patternUnits="userSpaceOnUse">
+                                  <path d="M -14 6 Q -7 11, 0 6 T 14 6 T 28 6 T 42 6" fill="none" stroke="var(--mp-accent, var(--m3-primary))" stroke-width="2.5" stroke-linecap="round"></path>
                                 </pattern>
                               </defs>
-                              <rect class="active-wave-rect" x="0" y="0" width="240" height="12" fill="url(#mp-wave-${media.id.replace(/[^a-zA-Z0-9]/g, "")})"></rect>
+                              <rect class="active-wave-rect" x="0" y="0" width="100%" height="12" fill="url(#mp-wave-${media.id.replace(/[^a-zA-Z0-9]/g, "")})"></rect>
                             </svg>
                           </div>
                         `
@@ -4504,12 +4504,17 @@ class PassableRoomCard extends LitElement {
         overflow: hidden;
         pointer-events: none;
       }
-      .active-wave-svg { display: block; width: 100%; height: 12px; }
+      .active-wave-svg {
+        display: block;
+        width: calc(100% + 28px);
+        height: 12px;
+        animation: wave-scroll 1s linear infinite;
+        will-change: transform;
+      }
       @keyframes wave-scroll {
         0% { transform: translateX(0); }
-        100% { transform: translateX(-20px); }
+        100% { transform: translateX(-28px); }
       }
-      .active-wave-rect { animation: wave-scroll 0.9s linear infinite; }
       .progress-thumb {
         position: absolute;
         top: 50%;

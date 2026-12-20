@@ -2,6 +2,11 @@
 
 All notable changes to **Passable Room Card** will be documented in this file.
 
+## [1.8.2] - 2026-12-20
+
+### Fixed
+- **Fixed-Wavelength Media Progress Wave**: Updated the built-in fallback media player's playing progress bar to use a fixed `28px` Material 3 wavelength (1 cycle/s horizontal scroll) instead of stretching a fixed 10-cycle `viewBox` across playback progress. Extended the SVG pattern path past both tile boundaries and animated the `<svg>` container (`width: calc(100% + 28px)`) directly for reliable WebKit/Safari rendering.
+
 ## [1.8.1] - 2026-12-11
 
 ### Fixed
